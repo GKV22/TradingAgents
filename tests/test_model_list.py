@@ -81,9 +81,9 @@ def test_refresh_caches_and_overrides_built_in_list(calls, tmp_path):
 def test_refresh_endpoint_rejects_unknown_provider():
     from web.server import app
 
-    resp = TestClient(app).post("/api/models/..%2Fetc/refresh")
+    resp = TestClient(app, base_url="http://localhost").post("/api/models/..%2Fetc/refresh")
     assert resp.status_code >= 400  # never reaches a provider fetch
-    resp = TestClient(app).post("/api/models/azure/refresh")
+    resp = TestClient(app, base_url="http://localhost").post("/api/models/azure/refresh")
     assert resp.status_code == 400
 
 
@@ -92,6 +92,6 @@ def test_models_endpoint_lists_providers(monkeypatch, tmp_path):
 
     monkeypatch.setattr(model_list, "CACHE_PATH", tmp_path / "none.json")
     monkeypatch.setattr(model_list.model_lists, "__defaults__", (tmp_path / "none.json",))
-    data = TestClient(app).get("/api/models").json()
+    data = TestClient(app, base_url="http://localhost").get("/api/models").json()
     assert {"openai", "anthropic", "google", "deepseek"} <= data.keys()
     assert data["deepseek"]["models"] == ["deepseek-v4-flash", "deepseek-v4-pro"]

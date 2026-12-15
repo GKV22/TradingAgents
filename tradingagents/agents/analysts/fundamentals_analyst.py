@@ -14,7 +14,7 @@ from tradingagents.agents.utils.agent_utils import (
 def create_fundamentals_analyst(llm):
     def fundamentals_analyst_node(state):
         current_date = state["trade_date"]
-        instrument_context = get_instrument_context_from_state(state)
+        instrument_context = get_instrument_context_from_state(state, "fundamentals")
 
         tools = [
             get_fundamentals,
@@ -52,8 +52,8 @@ Make sure to append a Markdown table at the end of the report listing every key 
                     " Use the provided tools to progress towards answering the question."
                     " If you are unable to fully answer, that's OK; another assistant with different tools"
                     " will help where you left off. Execute what you can to make progress."
-                    " If you or any other assistant has the FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** or deliverable,"
-                    " prefix your response with FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** so the team knows to stop."
+                    " Do not give a buy, hold or sell recommendation; the rating is decided later,"
+                    " after the debate, by the Portfolio Manager."
                     " You have access to the following tools: {tool_names}."
                     " Today's date is {current_date}; treat it as 'now' for all analysis and tool-call date ranges. {instrument_context}\n"
                     "{system_message}",
@@ -62,12 +62,16 @@ Make sure to append a Markdown table at the end of the report listing every key 
             ]
         )
 
+        if state.get("audit", {}).get("mode", "live") != "live":
+            tools = []
+            system_message = "Use only the archived evidence for your role. Identify unavailable data."
         prompt = prompt.partial(system_message=system_message)
         prompt = prompt.partial(tool_names=", ".join([tool.name for tool in tools]))
         prompt = prompt.partial(current_date=current_date)
         prompt = prompt.partial(instrument_context=instrument_context)
 
-        chain = prompt | llm.bind_tools(tools)
+        live = state.get("audit", {}).get("mode","live") == "live"
+        chain = prompt | (llm.bind_tools(tools) if live else llm)
 
         result, report = invoke_tool_analyst(chain, state["messages"])
 

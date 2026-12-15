@@ -1,0 +1,13 @@
+.performance { display: grid; gap: 1.25rem; min-width: 0 }
+.perf-head, .perf-counts { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center }
+.perf-head h2 { margin-right: auto; font-size: 1.4rem }
+.performance select, .perf-counts div, .performance section { background: #191e2b; color: inherit; border: 1px solid #30394d; border-radius: 10px; padding: 1rem }
+.perf-counts div { flex: 1; min-width: 120px }
+.perf-counts strong { display: block; font-size: 1.7rem; margin-top: .45rem }
+.performance p,.perf-counts span,.performance th { color: #a8b6d0; font-size: .85rem; line-height: 1.55 }
+.performance section { min-width: 0; overflow-x: auto }
+.performance h3 { font-size: 1rem; margin-bottom: .6rem }
+.performance table { width: 100%; border-collapse:collapse; font-variant-numeric:tabular-nums }
+.performance td,.performance th { padding: .65rem; text-align:right; white-space:nowrap; border-bottom:1px solid #30394d }
+.performance td:first-child,.performance th:first-child { text-align:left }
+@media (max-width:660px) { .header-inner { height:auto; flex-wrap:wrap; gap:.4rem; padding:.6rem 0 } .tabs { overflow-x:auto } .tab-btn { padding:6px } }

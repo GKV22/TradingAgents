@@ -18,7 +18,7 @@ def create_research_manager(llm):
     structured_llm = bind_structured(llm, ResearchPlan, "Research Manager")
 
     def research_manager_node(state) -> dict:
-        instrument_context = get_instrument_context_from_state(state)
+        instrument_context = get_instrument_context_from_state(state, "research_manager")
         history = state["investment_debate_state"].get("history", "")
 
         investment_debate_state = state["investment_debate_state"]
@@ -45,11 +45,11 @@ Downweight or discard arguments that rest on: social-media sentiment counts alon
 **Rating Scale** (use exactly one):
 - **Buy**: Strong conviction in the bull thesis; recommend taking or growing the position
 - **Overweight**: Constructive view; recommend gradually increasing exposure
-- **Hold**: Balanced view; recommend maintaining the current position; also use when data quality is too low for a directional call
+- **Hold**: Balanced view; recommend maintaining the current position
 - **Underweight**: Cautious view; recommend trimming exposure
 - **Sell**: Strong conviction in the bear thesis; recommend exiting or avoiding the position
 
-Commit to a clear stance whenever the debate's strongest *verified* arguments warrant one. If material contradictions in the source data remain unresolved, default to Hold and state why.
+Commit to a clear stance whenever the debate's strongest *verified* arguments warrant one. Missing, poor or disputed data is not a reason to choose Hold: leave out what cannot be verified, say so, lower confidence and position size, and still give the rating the remaining evidence supports.
 
 ---
 
@@ -58,12 +58,14 @@ Commit to a clear stance whenever the debate's strongest *verified* arguments wa
 
 {NO_EXTERNAL_TOOLS}""" + get_language_instruction()
 
+        captured = {}
         investment_plan = invoke_structured_or_freetext(
             structured_llm,
             llm,
             prompt,
             render_research_plan,
             "Research Manager",
+            capture=captured,
         )
 
         new_investment_debate_state = {
@@ -76,6 +78,7 @@ Commit to a clear stance whenever the debate's strongest *verified* arguments wa
         }
 
         return {
+            "research_data": captured,
             "investment_debate_state": new_investment_debate_state,
             "investment_plan": investment_plan,
         }

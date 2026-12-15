@@ -23,7 +23,7 @@ def create_trader(llm):
 
     def trader_node(state, name):
         company_name = state["company_of_interest"]
-        instrument_context = get_instrument_context_from_state(state)
+        instrument_context = get_instrument_context_from_state(state, "trader")
         investment_plan = state["investment_plan"]
 
         messages = [

@@ -70,6 +70,11 @@ def _apply_env_overrides(config: dict) -> dict:
 
 
 DEFAULT_CONFIG = _apply_env_overrides({
+    "decision_horizon_months": 12,
+    "return_hurdle_pct": 15.0,
+    "min_reward_risk": 2.0,
+    "parallel_analysts": os.getenv("TRADINGAGENTS_PARALLEL") == "1",
+    "valuation_profile": os.getenv("TRADINGAGENTS_VALUATION_PROFILE", "auto"),
     "project_dir": os.path.abspath(os.path.join(os.path.dirname(__file__), ".")),
     "results_dir": os.getenv("TRADINGAGENTS_RESULTS_DIR", os.path.join(_TRADINGAGENTS_HOME, "logs")),
     "data_cache_dir": os.getenv("TRADINGAGENTS_CACHE_DIR", os.path.join(_TRADINGAGENTS_HOME, "cache")),

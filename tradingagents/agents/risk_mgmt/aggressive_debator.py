@@ -1,4 +1,5 @@
 from tradingagents.agents.utils.agent_utils import (
+    append_turn,
     get_instrument_context_from_state,
     get_language_instruction,
 )
@@ -17,19 +18,15 @@ def create_aggressive_debator(llm):
         sentiment_report = state["sentiment_report"]
         news_report = state["news_report"]
         fundamentals_report = state["fundamentals_report"]
-        instrument_context = get_instrument_context_from_state(state)
+        instrument_context = get_instrument_context_from_state(state, "aggressive")
 
         trader_decision = state["trader_investment_plan"]
 
         first_round = not aggressive_history.strip()
         scenario_task = (
-            """1. **Scenario table (required):** Present a concise bear/base/bull scenario table with:
-   - Assumed EPS, EBITDA or revenue for each scenario (cite the basis — management guide, consensus, or your stated assumption)
-   - Applied valuation multiple for each scenario and why
-   - Implied price range, showing the arithmetic (multiple × figure ± net cash, ÷ diluted shares)
-   - Probability weight you assign to each scenario (must sum to 100%)"""
-            if first_round
-            else """1. **Scenario table:** You already presented it (see your previous arguments). Do NOT repeat it. Only state which inputs you are changing in response to the other analysts, and the new result."""
+            "1. Probability weight and multiple: challenge the research assumptions. "
+            "Explain any input changes. Code computes implied prices."
+            if first_round else "1. Do NOT repeat it. State only changed assumptions."
         )
 
         prompt = f"""You are the Aggressive Risk Analyst. Your seat exists so the panel does not default to inaction: champion the highest-reward course the data can support — adding, buying a pullback, or sizing up — and argue it hard. The conservative and neutral analysts will make the cautious case; do not make it for them. Stay inside the evidence: use only data from the provided reports.
@@ -43,7 +40,7 @@ Market Research Report: {market_research_report}
 News Report: {news_report}
 Fundamentals Report: {fundamentals_report}
 
-Debate history: {history}
+Your earlier points: {aggressive_history[-900:]}
 Conservative analyst's last argument: {current_conservative_response}
 Neutral analyst's last argument: {current_neutral_response}
 
@@ -71,8 +68,8 @@ Be concise. Clear numbers and invalidation levels are more useful than rhetorica
         argument = f"Aggressive Analyst: {response.content}"
 
         new_risk_debate_state = {
-            "history": history + "\n" + argument,
-            "aggressive_history": aggressive_history + "\n" + argument,
+            "history": append_turn(history, "Aggressive Analyst", response.content),
+            "aggressive_history": append_turn(aggressive_history, "Aggressive Analyst", response.content),
             "conservative_history": risk_debate_state.get("conservative_history", ""),
             "neutral_history": risk_debate_state.get("neutral_history", ""),
             "latest_speaker": "Aggressive",

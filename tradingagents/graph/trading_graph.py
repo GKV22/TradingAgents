@@ -183,6 +183,8 @@ class TradingAgentsGraph:
         self.selected_analysts = tuple(selected_analysts)
 
         # Set up the graph: keep the workflow for recompilation with a checkpointer.
+        self.graph_setup.memory = self.memory_log
+        self.graph_setup.parallel = self.config.get("parallel_analysts", False)
         self.workflow = self.graph_setup.setup_graph(selected_analysts)
         self.graph = self.workflow.compile()
         self._checkpointer_ctx = None
@@ -322,15 +324,8 @@ class TradingAgentsGraph:
         entry, which is the right default because the alpha calculation works
         in USD.
         """
-        explicit = self.config.get("benchmark_ticker")
-        if explicit:
-            return explicit
-        benchmark_map = self.config.get("benchmark_map", {})
-        ticker_upper = ticker.upper()
-        for suffix, benchmark in benchmark_map.items():
-            if suffix and ticker_upper.endswith(suffix.upper()):
-                return benchmark
-        return benchmark_map.get("", "SPY")
+        from tradingagents.outcomes import benchmark_for
+        return benchmark_for(ticker, self.config)
 
     def _fetch_returns(
         self,
@@ -444,17 +439,29 @@ class TradingAgentsGraph:
         path silently drops the resolved identity, the memory-log context, the
         sector-scoped approved policies, or the shared fact sheet.
         """
-        identity = resolve_instrument_identity(ticker)
+        from tradingagents.audit import mode_for
+        from tradingagents.run_record import new_audit
+        from tradingagents.dataflows.snapshots import macro, dated_facts
+        from tradingagents.dataflows.utils import safe_ticker_component
+        safe_ticker_component(ticker)
+        day = str(trade_date)
+        mode = mode_for(day)
+        identity = resolve_instrument_identity(ticker) if mode == "live" else {}
         policy_tags = policy_tags_for_identity(identity, asset_type)
-        return self.propagator.create_initial_state(
-            ticker,
-            trade_date,
-            asset_type=asset_type,
-            past_context=self.memory_log.get_past_context(ticker),
+        config = self.config if isinstance(self.config, dict) else DEFAULT_CONFIG
+        text, facts = dated_facts(build_fact_sheet,ticker,day,asset_type,config["data_cache_dir"],
+                                  config.get("refresh_facts",False))
+        snapshot = macro(day, config["data_cache_dir"])
+        audit = new_audit(ticker, day, mode, facts, snapshot, policy_tags, config, self.selected_analysts)
+        initial = self.propagator.create_initial_state(
+            ticker, day, asset_type=asset_type,
+            past_context=self.memory_log.get_past_context(ticker) if mode == "live" else "",
             instrument_context=build_instrument_context(ticker, asset_type, identity),
             research_policies=load_approved_policies(applies_to=policy_tags),
-            fact_sheet=build_fact_sheet(ticker, str(trade_date), asset_type),
+            fact_sheet=text,
         )
+        initial["audit"] = audit
+        return initial
 
     def _run_signature(self, asset_type: str) -> str:
         """Graph-shape inputs that must invalidate a checkpoint if changed.
@@ -465,6 +472,8 @@ class TradingAgentsGraph:
         """
         return "|".join(
             [
+                "audit-v1-" + str(self.config.get("parallel_analysts",False)),
+                str(self.config.get("decision_horizon_months",12)),
                 "analysts=" + ",".join(self.selected_analysts),
                 f"debate={self.config['max_debate_rounds']}",
                 f"risk={self.config['max_risk_discuss_rounds']}",
@@ -484,8 +493,8 @@ class TradingAgentsGraph:
         """
         self.ticker = company_name
 
-        # Resolve any pending memory-log entries for this ticker before the pipeline runs.
-        self._resolve_pending_entries(company_name)
+        from tradingagents.dataflows.utils import safe_ticker_component
+        safe_ticker_component(company_name)
 
         # Recompile with a checkpointer if the user opted in.
         if self.config.get("checkpoint_enabled"):
@@ -568,12 +577,10 @@ class TradingAgentsGraph:
         # Log state to disk.
         self._log_state(trade_date, final_state)
 
-        # Store decision for deferred reflection on the next same-ticker run.
-        self.memory_log.store_decision(
-            ticker=company_name,
-            trade_date=trade_date,
-            final_trade_decision=final_state["final_trade_decision"],
-        )
+        # Custom workflows without the recording node retain legacy memory behaviour.
+        if "audit" not in final_state:
+            self.memory_log.store_decision(ticker=company_name,trade_date=trade_date,
+                                           final_trade_decision=final_state["final_trade_decision"])
 
         # Clear checkpoint on successful completion to avoid stale state.
         if self.config.get("checkpoint_enabled"):
@@ -584,7 +591,8 @@ class TradingAgentsGraph:
                 self._run_signature(asset_type),
             )
 
-        return final_state, self.process_signal(final_state["final_trade_decision"])
+        return final_state, (final_state.get("decision_data", {}).get("rating")
+                             or self.process_signal(final_state["final_trade_decision"]))
 
     def _log_state(self, trade_date, final_state):
         """Log the final state to a JSON file."""

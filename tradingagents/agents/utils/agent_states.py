@@ -1,3 +1,4 @@
+import operator
 from typing import Annotated
 
 from langgraph.graph import MessagesState
@@ -39,6 +40,13 @@ class RiskDebateState(TypedDict):
 
 
 class AgentState(MessagesState):
+    audit: dict
+    decision_data: dict
+    research_data: dict
+    validation: dict
+    critic_data: dict
+    run_record: dict
+    metrics: Annotated[list, operator.add]
     company_of_interest: Annotated[str, "Company that we are interested in trading"]
     asset_type: Annotated[str, "Asset type under analysis such as stock or crypto"]
     instrument_context: Annotated[str, "Deterministic ticker identity resolved at run start"]

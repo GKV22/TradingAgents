@@ -272,3 +272,70 @@ def test_missing_vendor_debt_is_a_gap_not_silence(patched, monkeypatch):
     monkeypatch.setattr(fs.yf, "Ticker", _NoDebt)
     out = fs.build_fact_sheet("ZS", "2026-10-23")
     assert "net cash not computed: the vendor balance sheet lacks total debt" in out
+
+
+def test_balance_sheet_matches_52_week_fiscal_quarter(patched, monkeypatch):
+    # A 52/53-week filer's quarter ends on e.g. 2026-09-27 in SEC data while the
+    # vendor labels the same quarter 2026-09-30. That column is the filed quarter.
+    rows = ["Cash And Cash Equivalents", "Other Short Term Investments",
+            "Total Debt", "Ordinary Shares Number"]
+
+    class Ticker(_FakeTicker):
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.quarterly_balance_sheet = pd.DataFrame(
+                {pd.Timestamp("2026-09-30"): [7437.4e6, 0.0, 3735.4e6, 1251.4e6],
+                 pd.Timestamp("2026-06-30"): [5579.2e6, 0.0, 3734.6e6, 1251.3e6]}, index=rows)
+
+    monkeypatch.setattr(fs.yf, "Ticker", Ticker)
+    snap = dict(SNAP, latest_filing={"form": "10-Q", "filed": date(2026, 10, 30),
+                                     "period_end": date(2026, 9, 27)})
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot", lambda t, d: snap)
+    out = fs.build_fact_sheet("ZS", "2026-12-14")
+    assert "Balance sheet (period ended 2026-09-30)" in out
+    assert "net cash $3,702.0M" in out
+
+
+def test_balance_sheet_ignores_quarter_after_the_filed_one(patched, monkeypatch):
+    # The tolerance for date labels must not let in the next, unfiled quarter.
+    rows = ["Cash And Cash Equivalents", "Other Short Term Investments",
+            "Total Debt", "Ordinary Shares Number"]
+
+    class Ticker(_FakeTicker):
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.quarterly_balance_sheet = pd.DataFrame(
+                {pd.Timestamp("2026-12-31"): [9000e6, 0.0, 1000e6, 1250e6],
+                 pd.Timestamp("2026-09-30"): [7437.4e6, 0.0, 3735.4e6, 1251.4e6]}, index=rows)
+
+    monkeypatch.setattr(fs.yf, "Ticker", Ticker)
+    snap = dict(SNAP, latest_filing={"form": "10-Q", "filed": date(2026, 10, 30),
+                                     "period_end": date(2026, 9, 27)})
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot", lambda t, d: snap)
+    out = fs.build_fact_sheet("ZS", "2027-01-20")
+    assert "Balance sheet (period ended 2026-09-30)" in out
+    assert "net cash $8,000.0M" not in out
+
+
+def test_price_section_says_prices_are_adjusted(patched):
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "adjusted for splits and dividends" in out
+
+
+def test_release_that_could_not_be_located_is_not_called_missing_outlook(patched, monkeypatch):
+    release = {**SNAP["earnings_release"], "outlook": None, "headline": None, "exhibit": None}
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot",
+                        lambda t, d: {**SNAP, "earnings_release": release})
+    gaps = fs.build_fact_sheet("ZS", "2026-10-23").split("### Data gaps")[1]
+    assert "could not be located" in gaps
+    assert "no outlook or guidance heading" not in gaps
+    assert "not as management silence or a negative signal" in gaps
+
+
+def test_release_read_without_outlook_heading_says_so(patched, monkeypatch):
+    release = {**SNAP["earnings_release"], "outlook": None, "exhibit": "pr.htm"}
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot",
+                        lambda t, d: {**SNAP, "earnings_release": release})
+    gaps = fs.build_fact_sheet("ZS", "2026-10-23").split("### Data gaps")[1]
+    assert "no outlook or guidance heading" in gaps
+    assert "could not be located" not in gaps

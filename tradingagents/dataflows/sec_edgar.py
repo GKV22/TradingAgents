@@ -401,18 +401,57 @@ def _html_to_text(raw: str) -> str:
     return re.sub(r"\n\s*\n+", "\n", t).strip()
 
 
+_SHORTENED = " [shortened by TradingAgents]"
+_BULLET_CHARS = "•·●◦▪*-–—"
+# Section headings sit below the opening paragraph; lines above it are the
+# title block, whose sub-headlines often mention guidance ("Raises FY guidance").
+_OPENING_PARAGRAPH_CHARS = 200
+_OPENING_SEARCH_LINES = 60
+
+
+def _is_outlook_heading(line: str, loose: bool = False, bullets: bool = False) -> bool:
+    """A short heading such as "Financial Outlook" or "Fiscal 2027 Guidance:".
+
+    ``loose`` also takes headings with words after the keyword ("CFO Outlook
+    Commentary", "Guidance for Q3 FY 2027"); ``bullets`` allows bullet points.
+    """
+    heading = line.strip().rstrip(":").strip()
+    if not heading or len(heading) > 60 or (heading[0] in _BULLET_CHARS and not bullets):
+        return False
+    if loose:
+        return not heading.endswith(".") and any(
+            re.search(rf"\b{word}\b", heading) for word in _OUTLOOK_HEADINGS)
+    return heading.endswith(_OUTLOOK_HEADINGS)
+
+
+def _outlook_start(lowered: str) -> int | None:
+    """Offset of the outlook heading: the best match below the opening paragraph,
+    else any ending-with-keyword line (what was accepted before these rules)."""
+    lines = lowered.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    body = next((i for i, line in enumerate(lines[:_OPENING_SEARCH_LINES])
+                 if len(line) > _OPENING_PARAGRAPH_CHARS), 0)
+    for first, kwargs in ((body, {}), (body, {"loose": True}), (0, {"bullets": True})):
+        for i in range(first, len(lines)):
+            if _is_outlook_heading(lines[i], **kwargs):
+                return offsets[i]
+    return None
+
+
+def _boundary_before(text: str, limit: int, start: int = 0) -> int:
+    """Largest index in (start, limit] that follows a line end or a sentence end,
+    or ``start`` when there is none."""
+    line = text.rfind("\n", start, limit) + 1
+    sentence = max(text.rfind(p, start, limit) for p in (". ", "! ", "? ")) + 2
+    return max(line, sentence if sentence > 1 else 0, start)
+
+
 def extract_outlook(text: str) -> str | None:
     """Return the guidance/outlook section of an earnings release, or None."""
     lowered = text.lower()
-    start = None
-    offset = 0
-    for line in lowered.splitlines(keepends=True):
-        # A short heading line such as "Financial Outlook" or "Fiscal 2027 Guidance:".
-        heading = line.strip().rstrip(":").strip()
-        if len(heading) <= 60 and heading.endswith(_OUTLOOK_HEADINGS):
-            start = offset
-            break
-        offset += len(line)
+    start = _outlook_start(lowered)
     if start is None:
         return None
     # The first paragraph under the heading is often a disclaimer that itself
@@ -420,24 +459,62 @@ def extract_outlook(text: str) -> str | None:
     body = lowered.find("\n", start) + 1 or len(lowered)
     floor = lowered.find("\n", body)
     floor = floor if floor > 0 else body
-    hits = [i for i in (lowered.find(m, floor) for m in _OUTLOOK_END_MARKERS) if i > 0]
-    end = min(hits + [start + OUTLOOK_MAX_CHARS])
-    return text[start:end].strip()
+    hits = []
+    for marker in _OUTLOOK_END_MARKERS:
+        for m in re.compile(re.escape(marker)).finditer(lowered, floor):
+            line = lowered.rfind("\n", 0, m.start())+1
+            if marker == "conference call":
+                prefix = lowered[line:m.start()].strip()
+                if prefix and not re.search(r"will (hold|host|conduct)( a| an| its)?$", prefix):
+                    continue
+                hits.append(line)
+            else:
+                hits.append(m.start())
+    cap = start + OUTLOOK_MAX_CHARS
+    limit = min(hits + [cap])
+    if limit >= len(text):
+        return text[start:].strip()
+    # End on a whole line or sentence, never mid-sentence; say so when text
+    # was dropped from inside a paragraph or by the length cap.
+    end = _boundary_before(text, limit, body)
+    if end <= body:
+        end = max(body, text.rfind(" ", body, limit))
+        if end <= body:
+            return None
+    dropped = limit == cap or bool(text[end:limit].strip()) or text[end - 1] != "\n"
+    return text[start:end].strip() + (_SHORTENED if dropped else "")
 
 
-HEADLINE_MAX_CHARS = 400
+HEADLINE_MAX_CHARS = 1200
 
 
 def _shorten(text: str, limit: int = HEADLINE_MAX_CHARS) -> str:
-    """Collapse whitespace; if too long, cut at the last sentence end and say so,
-    so a mid-word cut is not mistaken for a broken data feed."""
-    text = " ".join(text.split())
-    if len(text) <= limit:
-        return text
-    cut = text[:limit]
-    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
-    cut = cut[:end + 1] if end > 0 else cut[:cut.rfind(" ")] if " " in cut else cut
-    return cut + " [shortened by TradingAgents]"
+    """Collapse whitespace; if too long, cut at the last sentence or line end and
+    say so, so a mid-word cut is not mistaken for a broken data feed."""
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat
+    # Same length as ``flat``, but line ends survive so they count as boundaries.
+    lines = "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
+    end = _boundary_before(lines, limit)
+    cut = lines[:end] if end else lines[:limit].rsplit(" ", 1)[0]
+    return " ".join(cut.split()) + _SHORTENED
+
+
+def _exhibit_from_document_list(base: str, accession: str) -> str | None:
+    """File name of the press release per the filing's own document list
+    (type EX-99.1, else the first EX-99), or None. File names follow no rule
+    ("q3fy27pr.htm"), so the declared document type is the reliable signal."""
+    try:
+        listing = html.unescape(
+            _fetch(f"{base}{accession}-index-headers.html").decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 — fall back to guessing from file names
+        return None
+    docs = [(kind.upper(), name) for kind, name in re.findall(
+                r"(?i)<TYPE>(EX-99[^\s<]*)[^<]*<SEQUENCE>[^<]*<FILENAME>([^\s<]+)", listing)
+            if re.fullmatch(r"[\w.\-]+\.html?", name, re.I) and ".." not in name]
+    return next((n for k, n in docs if k in ("EX-99.1", "EX-99.01")),
+                docs[0][1] if docs else None)
 
 
 def latest_earnings_release(cik: int, as_of: date) -> dict | None:
@@ -458,22 +535,29 @@ def latest_earnings_release(cik: int, as_of: date) -> dict | None:
     if not acc_path.isdigit():
         return None
     base = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc_path}/"
-    index = json.loads(_fetch(base + "index.json"))
-    docs = [it.get("name", "") for it in index.get("directory", {}).get("item", [])]
-    htm = [n for n in docs if n.lower().endswith((".htm", ".html"))]
-    # Prefer Exhibit 99.1 (the press release) over 99.2+ (supplements, slides).
-    exhibit = (
-        next((n for n in htm if re.search(r"(?i)(ex(hibit)?-?99[-_.]?0?1|_991|991\.)", n)), None)
-        or next((n for n in htm if re.search(r"(?i)ex(hibit)?-?99", n)), None)
-    )
+    exhibit = _exhibit_from_document_list(base, acc)
+    if not exhibit:
+        index = json.loads(_fetch(base + "index.json"))
+        docs = [it.get("name", "") for it in index.get("directory", {}).get("item", [])]
+        htm = [n for n in docs if n.lower().endswith((".htm", ".html"))]
+        # Prefer Exhibit 99.1 (the press release) over 99.2+ (supplements, slides).
+        exhibit = (
+            next((n for n in htm if re.search(r"(?i)(ex(hibit)?-?99[-_.]?0?1|_991|991\.)", n)), None)
+            or next((n for n in htm if re.search(r"(?i)ex(hibit)?-?99", n)), None)
+        )
     if not exhibit or "/" in exhibit or ".." in exhibit:
-        return {"filed": filed, "url": base, "outlook": None, "headline": None}
+        # "exhibit": None tells the fact sheet the release was not read at all,
+        # which is not the same as a release with no outlook section.
+        return {"filed": filed, "url": base, "exhibit": None, "outlook": None, "headline": None}
     text = _html_to_text(_fetch(base + exhibit).decode("utf-8", "replace"))
-    headline_match = re.search(r"(?i)exhibit 99\.1\s*(.{0,600})", text, re.S)
+    # The release opens with its title and reported results, after an
+    # "Exhibit 99.1" label when the file carries one (many do not).
+    headline_match = re.search(r"(?i)exhibit 99\.1\s*(.{0,2000})", text, re.S)
     return {
         "filed": filed,
         "url": base + exhibit,
-        "headline": _shorten(headline_match.group(1)) if headline_match else None,
+        "exhibit": exhibit,
+        "headline": _shorten(headline_match.group(1) if headline_match else text[:2000]) or None,
         "outlook": extract_outlook(text),
     }
 
@@ -505,6 +589,13 @@ def get_company_snapshot(ticker: str, as_of: date) -> dict | None:
     subs = _submissions(cik)
 
     revenue = quarterly_revenue(facts, as_of)
+    for name, concept in (("gross_margin", "GrossProfit"), ("operating_margin", "OperatingIncomeLoss")):
+        values = quarterly_flow(facts, (concept,), as_of)
+        for q in revenue:
+            amount = values.get((q["start"], q["end"]))
+            if amount is not None and q["revenue"] > 0:
+                q[name] = amount/q["revenue"]
+    equity = _instants(facts, "StockholdersEquity", as_of)
     # Freshest receivables tag wins (companies switch tags over time).
     receivables = max((_instants(facts, c, as_of) for c in RECEIVABLE_CONCEPTS),
                       key=lambda r: max(r, default=date.min))
@@ -522,6 +613,7 @@ def get_company_snapshot(ticker: str, as_of: date) -> dict | None:
         "fiscal_year_end": fye if re.fullmatch(r"\d{4}", fye) else None,
         "latest_filing": latest_filing,
         "quarters": revenue,
+        "equity": equity,
         "receivables_by_quarter": receivables,
         "rpo": _instants(facts, "RevenueRemainingPerformanceObligation", as_of),
         "deferred_revenue": deferred_revenue(facts, as_of),

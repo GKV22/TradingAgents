@@ -20,29 +20,23 @@ RATINGS_5_TIER: tuple[str, ...] = (
 
 _RATING_SET = {r.lower() for r in RATINGS_5_TIER}
 
-# Matches "Rating: X" / "rating - X" / "Rating: **X**" — tolerates markdown
-# bold wrappers and either a colon or hyphen separator.
-_RATING_LABEL_RE = re.compile(r"rating.*?[:\-][\s*]*(\w+)", re.IGNORECASE)
+# Returned when no rating can be read. Deliberately not one of the five tiers:
+# an unreadable decision must not be recorded or shown as a Hold call.
+UNKNOWN_RATING = "Unknown"
+
+_RATING_LABEL_RE = re.compile(
+    r"^[ \t#>*_-]*(?:\d+[.)]\s*)?(?:final\s+|portfolio\s+)?rating[* \t]*[:\-][* \t]*"
+    r"(buy|overweight|hold|underweight|sell)[* \t]*(?:\((?![^)\n]*\b(?:buy|overweight|hold|underweight|sell)\b)[^)\n]*\))?[. \t]*\r?$", re.I | re.M
+)
 
 
-def parse_rating(text: str, default: str = "Hold") -> str:
-    """Heuristically extract a 5-tier rating from prose text.
-
-    Two-pass strategy:
-    1. Look for an explicit "Rating: X" label (tolerant of markdown bold).
-    2. Fall back to the first 5-tier rating word found anywhere in the text.
-
-    Returns a Title-cased rating string, or ``default`` if no rating word appears.
-    """
-    for line in text.splitlines():
-        m = _RATING_LABEL_RE.search(line)
-        if m and m.group(1).lower() in _RATING_SET:
-            return m.group(1).capitalize()
-
-    for line in text.splitlines():
-        for word in line.lower().split():
-            clean = word.strip("*:.,")
-            if clean in _RATING_SET:
-                return clean.capitalize()
-
-    return default
+def parse_rating(text: str, default: str = UNKNOWN_RATING) -> str:
+    """Only a single unambiguous conclusion can become a rating."""
+    values = {s.capitalize() for s in _RATING_LABEL_RE.findall(text or "")}
+    labels = re.findall(r"(?im)^[ \t#>*_-]*(?:\d+[.)]\s*)?(?:final\s+|portfolio\s+)?rating[* \t]*[:\-]", text or "")
+    if len(labels) > len(_RATING_LABEL_RE.findall(text or "")):
+        return default
+    bare = (text or "").strip(" \n\r\t*").lower()
+    if bare in _RATING_SET:
+        values.add(bare.capitalize())
+    return values.pop() if len(values) == 1 else default

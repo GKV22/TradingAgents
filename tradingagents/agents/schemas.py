@@ -71,7 +71,27 @@ class TraderAction(str, Enum):
 # ---------------------------------------------------------------------------
 
 
-class ResearchPlan(BaseModel):
+class Scenario(BaseModel):
+    case: Literal["bear", "base", "bull"]
+    probability: float = Field(ge=0, le=100, allow_inf_nan=False)
+    metric: Literal["forward_eps", "next_forward_eps", "trailing_eps", "revenue_per_share",
+                    "fcf_per_share", "book_per_share", "normalized_eps", "affo_per_share"]
+    multiple: float = Field(gt=0, allow_inf_nan=False)
+
+
+class DecisionInputs(BaseModel):
+    scenarios: list[Scenario] = Field(default_factory=list)
+    new_buyer: str | None = None
+    existing_holder: str | None = None
+    size_pct_normal: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    entry_trigger: str | None = None
+    stop: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    fundamental_invalidation: str | None = None
+    horizon_months: int | None = Field(default=None, ge=1)
+    confidence: int | None = Field(default=None, ge=1, le=5)
+
+
+class ResearchPlan(DecisionInputs):
     """Structured investment plan produced by the Research Manager.
 
     Hand-off to the Trader: the recommendation pins the directional view,
@@ -222,7 +242,7 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
 # ---------------------------------------------------------------------------
 
 
-class PortfolioDecision(BaseModel):
+class PortfolioDecision(DecisionInputs):
     """Structured output produced by the Portfolio Manager.
 
     The model fills every field as part of its primary LLM call; no separate
@@ -245,48 +265,14 @@ class PortfolioDecision(BaseModel):
             "fundamental invalidation criteria (e.g. 'Q2 margins below X%')."
         ),
     )
-    investment_thesis: str = Field(
-        description=(
-            "Must follow this exact five-section structure in markdown. Use markdown "
-            "pipe tables, never HTML tags, and put each heading on its own line:\n\n"
-            "## 1. Verified Facts\n"
-            "A table of confirmed values pulled directly from analyst reports: "
-            "current price, 50-day SMA, 200-day SMA, 52-week high/low, "
-            "trailing EPS (GAAP), forward EPS (source and basis), "
-            "forward P/E, PEG (with growth rate cited), revenue (TTM), "
-            "gross margin, operating margin, FCF, net debt, management guidance "
-            "(exact wording: raised/reiterated/cut with figures). "
-            "Label each value GAAP or adjusted, and its period.\n\n"
-            "## 2. Disputed Assumptions\n"
-            "List every claim in the debate that is an assumption not yet proven "
-            "by fetched data — e.g. margin recovery timing, forward EPS credibility, "
-            "inventory resolution, TAM growth rates. For each: state the assumption, "
-            "why it is uncertain, and what evidence would confirm or deny it.\n\n"
-            "## 3. Scenario Model\n"
-            "A table with Bear / Base / Bull columns. For each: EPS or EBITDA "
-            "assumption (state basis), valuation multiple applied (and why), "
-            "implied price target, and your probability weight. Weights must sum to 100%. "
-            "Include the probability-weighted expected value.\n\n"
-            "## 4. Decision\n"
-            "Rating, entry trigger (specific price and volume conditions), "
-            "position sizing method (reference the distance to invalidation, "
-            "not a fixed percentage), technical invalidation (ATR-based or named zone, "
-            "not a tight noise stop), fundamental invalidation (specific metrics and thresholds).\n\n"
-            "## 5. Data Quality Report\n"
-            "List any contradictions found across analyst reports (e.g. SMA labels "
-            "vs values, margin figures that do not reconcile), unverified assumptions "
-            "presented as facts, missing data (FRED unavailable, no consensus EPS, etc.), "
-            "and an overall reliability assessment. If core numbers do not reconcile, "
-            "set a DO-NOT-TRADE flag and explain why."
-        ),
-    )
+    investment_thesis: str = Field(description="Concise evidence, disputed assumptions, reasons for changed inputs and risks. Code prints facts and scenario values.")
     price_target: float | None = Field(
         default=None,
         description="Optional target price in the instrument's quote currency.",
     )
     time_horizon: str | None = Field(
         default=None,
-        description="Optional recommended holding period, e.g. '3-6 months'.",
+        description="Use only the configured horizon in months.",
     )
 
     @field_validator("price_target", mode="before")

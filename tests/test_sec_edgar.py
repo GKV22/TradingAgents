@@ -378,3 +378,189 @@ def test_latest_liquidity_is_point_in_time():
         "end": date(2026, 9, 30), "cash": 252.3, "sti": 10.0}
     before = edgar.latest_liquidity(SOFTWARE_FACTS, date(2026, 11, 9))  # Q3 10-Q not yet filed
     assert before == {"end": date(2026, 6, 30), "cash": 237.3, "sti": None}
+
+
+# ── Earnings release: locating the exhibit ──────────────────────────────────
+# Layouts below are modelled on real 8-K filings checked on sec.gov (2026-12).
+
+_SUBS_ONE_8K = {"filings": {"recent": {"form": ["8-K"], "items": ["2.02,9.01"],
+                                       "filingDate": ["2026-10-21"],
+                                       "accessionNumber": ["0001-26-000052"]}}}
+
+
+def _headers_page(*docs):
+    """The filing's ``-index-headers.html``: SGML document list, HTML-escaped."""
+    body = "".join(f"&lt;DOCUMENT&gt;\n&lt;TYPE&gt;{t}\n&lt;SEQUENCE&gt;{i}\n&lt;FILENAME&gt;{n}\n"
+                   f"&lt;DESCRIPTION&gt;{t}\n&lt;/DOCUMENT&gt;\n" for i, (t, n) in enumerate(docs, 1))
+    return f"<html><body><pre>{body}</pre></body></html>".encode()
+
+
+def _release_fetch(monkeypatch, headers, names, release=b"<p>Outlook</p><p>Revenue $8.6B.</p>"):
+    fetched = []
+    monkeypatch.setattr(edgar, "_submissions", lambda cik: _SUBS_ONE_8K)
+
+    def fake_fetch(url):
+        fetched.append(url)
+        if url.endswith("-index-headers.html"):
+            if headers is None:
+                raise RuntimeError("404")
+            return headers
+        if url.endswith("index.json"):
+            return ('{"directory": {"item": [%s]}}'
+                    % ", ".join('{"name": "%s"}' % n for n in names)).encode()
+        return release
+
+    monkeypatch.setattr(edgar, "_fetch", fake_fetch)
+    return fetched
+
+
+def test_release_found_by_document_type_when_file_name_gives_no_clue(monkeypatch):
+    # Names such as "q3fy27pr.htm" or "lrcx_exhibitx991xq1x2027.htm" carry no
+    # recognisable "ex99.1"; the filing's own document list says which file it is.
+    headers = _headers_page(("8-K", "co-20261021.htm"), ("EX-99.1", "q3fy27pr.htm"),
+                            ("EX-99.2", "q3fy27cfocommentary.htm"))
+    fetched = _release_fetch(monkeypatch, headers, ["co-20261021.htm", "q3fy27pr.htm"])
+    rel = edgar.latest_earnings_release(1, date(2026, 12, 14))
+    assert rel["url"].endswith("/q3fy27pr.htm")
+    assert rel["exhibit"] == "q3fy27pr.htm"
+    assert "$8.6B" in rel["outlook"]
+    assert "000126000052/0001-26-000052-index-headers.html" in fetched[0]
+
+
+def test_release_found_when_exhibit_type_is_unnumbered_ex99(monkeypatch):
+    headers = _headers_page(("8-K", "co-20261021.htm"), ("EX-99", "erq3.htm"))
+    _release_fetch(monkeypatch, headers, ["co-20261021.htm", "erq3.htm"])
+    assert edgar.latest_earnings_release(1, date(2026, 12, 14))["exhibit"] == "erq3.htm"
+
+
+def test_release_falls_back_to_file_names_when_document_list_unavailable(monkeypatch):
+    _release_fetch(monkeypatch, None, ["co-20261021.htm", "exhibit991pressrelease.htm"])
+    rel = edgar.latest_earnings_release(1, date(2026, 12, 14))
+    assert rel["exhibit"] == "exhibit991pressrelease.htm"
+
+
+def test_release_not_located_is_reported_as_such(monkeypatch):
+    headers = _headers_page(("8-K", "co-20261021.htm"), ("EX-99.1", "slides.pdf"))
+    _release_fetch(monkeypatch, headers, ["co-20261021.htm", "slides.pdf"])
+    rel = edgar.latest_earnings_release(1, date(2026, 12, 14))
+    assert rel["exhibit"] is None and rel["outlook"] is None
+
+
+def test_release_file_name_from_document_list_cannot_leave_the_filing_folder(monkeypatch):
+    headers = _headers_page(("EX-99.1", "../../evil.htm"))
+    fetched = _release_fetch(monkeypatch, headers, ["co-20261021.htm"])
+    rel = edgar.latest_earnings_release(1, date(2026, 12, 14))
+    assert rel["exhibit"] is None
+    assert not any("evil" in u for u in fetched)
+
+
+# ── Earnings release: finding the outlook section ───────────────────────────
+
+_OPENING = ("CITY, October 21, 2026 - Example Corp today announced financial results for the "
+            "quarter ended September 27, 2026, with revenue, margins and earnings per share "
+            "described below together with highlights for the quarter and the fiscal year.")
+
+
+def test_outlook_ignores_summary_bullets_that_mention_guidance():
+    text = (f"Example Corp Reports Results\n{_OPENING}\n"
+            "• Raised FY27 revenue and EPS guidance\n• Record revenue\n"
+            "Financial Results\nRevenue was $14.9B.\n"
+            "Guidance\nQ2 revenue of $15.0B to $15.2B.\nForward-Looking Statements\nLegal.")
+    out = edgar.extract_outlook(text)
+    assert out.startswith("Guidance")
+    assert "$15.0B" in out and "Record revenue" not in out
+
+
+def test_outlook_ignores_title_lines_above_the_opening_paragraph():
+    text = ("Example Corp Announces Third Quarter Results\nUpdates Fiscal 2026 Guidance\n"
+            f"{_OPENING}\nSales were $41B.\n"
+            "Fiscal 2026 Guidance\n• Total sales growth of approximately 4.5%\n"
+            "Forward-Looking Statements\nLegal.")
+    out = edgar.extract_outlook(text)
+    assert out.startswith("Fiscal 2026 Guidance")
+    assert "4.5%" in out and "today announced" not in out
+
+
+def test_outlook_heading_may_carry_words_after_the_keyword():
+    for heading in ("CFO Outlook Commentary", "Guidance for Q3 FY 2027"):
+        text = (f"Example Corp Reports Results\n{_OPENING}\nRevenue was $50B.\n"
+                f"{heading}\nWe expect revenue of $56B to $59B.\n"
+                "Forward-Looking Statements\nLegal.")
+        out = edgar.extract_outlook(text)
+        assert out is not None and out.startswith(heading), heading
+        assert "$56B" in out
+
+
+def test_outlook_prose_mention_of_guidance_is_not_a_heading():
+    text = (f"Example Corp Reports Results\n{_OPENING}\n"
+            "Management will discuss guidance on the call.\nRevenue was $50B.")
+    assert edgar.extract_outlook(text) is None
+
+
+def test_outlook_keeps_guidance_table_rows():
+    text = (f"Example Corp Reports Results\n{_OPENING}\n"
+            "Outlook\nFor the quarter ending December 27, 2026, the company is providing "
+            "the following guidance:\nU.S. GAAP Reconciling Items Non-GAAP\n"
+            "Revenue $8.60 Billion +/- $400 Million — $8.60 Billion +/- $400 Million\n"
+            "Gross margin 52.5% +/- 1% $ 2.7 Million 52.5% +/- 1%\n"
+            "Use of Non-GAAP Financial Results\nLegal.")
+    out = edgar.extract_outlook(text)
+    assert "Gross margin 52.5% +/- 1%" in out
+    assert out.splitlines()[-1].startswith("Gross margin")
+
+
+def test_outlook_title_line_still_used_when_nothing_better_exists():
+    # Hard-wrapped releases have no long opening paragraph; and some releases
+    # only mention guidance in the title block. Keep what was found before.
+    wrapped = "Example Corp Results\nFull-Year 2026 Financial Outlook\nSales $66.8B to $67.3B.\nMore."
+    assert edgar.extract_outlook(wrapped).startswith("Full-Year 2026 Financial Outlook")
+    title_only = f"Example Corp Results\n• Raises 2026 Guidance\n{_OPENING}\nRevenue was $9B."
+    assert edgar.extract_outlook(title_only).startswith("• Raises 2026 Guidance")
+
+
+# ── Earnings release: where quoted text is cut ──────────────────────────────
+
+def test_outlook_ends_on_a_whole_line_before_boilerplate():
+    text = ("Current Outlook\nFor Q4 we expect:\nRevenue of about $9.0B.\nGross margin about 55%.\n"
+            "Teleconference\nThe company will hold a conference call at 5:00 p.m.\nMore.")
+    out = edgar.extract_outlook(text)
+    assert "will hold" not in out
+    assert out.splitlines()[-1] == "Teleconference"
+    assert "shortened" not in out
+
+
+def test_outlook_cut_inside_a_paragraph_ends_at_a_sentence_and_says_so():
+    text = ("Guidance\nFor Q4 we expect:\nRevenue of $10B is expected. Our guidance includes "
+            "GAAP and non-GAAP financial measures. More detail follows.\nTable.")
+    out = edgar.extract_outlook(text)
+    assert out.endswith("Revenue of $10B is expected. [shortened by TradingAgents]")
+
+
+def test_outlook_over_length_cap_ends_at_a_sentence_and_says_so():
+    text = "Outlook\nFor Q4 we expect:\n" + "Revenue is expected to grow in every segment. " * 120
+    out = edgar.extract_outlook(text)
+    assert out.endswith("every segment. [shortened by TradingAgents]")
+    assert len(out) <= edgar.OUTLOOK_MAX_CHARS + 40
+
+
+def test_headline_keeps_reported_results_beyond_the_old_400_char_cut(monkeypatch):
+    intro = "Example Corp today announced results for the quarter. " * 12  # ~650 chars
+    release = (f"<p>Exhibit 99.1</p><p>{intro}</p><p>GAAP diluted EPS was $1.18 and non-GAAP "
+               "diluted EPS was $1.23.</p><p>Outlook</p><p>Revenue $8.6B.</p>").encode()
+    _release_fetch(monkeypatch, _headers_page(("EX-99.1", "pr.htm")), ["pr.htm"], release)
+    rel = edgar.latest_earnings_release(1, date(2026, 12, 14))
+    assert "non-GAAP diluted EPS was $1.23." in rel["headline"]
+
+
+def test_headline_without_sentence_ends_is_cut_at_a_line_end():
+    text = "\n".join(f"Revenue item {i} of ${i} billion" for i in range(40))
+    out = edgar._shorten(text, limit=100)
+    assert out.endswith("billion [shortened by TradingAgents]")
+
+
+def test_headline_taken_from_top_when_release_has_no_exhibit_label(monkeypatch):
+    # About half of the real releases checked do not contain the words "Exhibit 99.1".
+    release = b"<p>Example Corp Reports Record Revenue of $57.0 Billion</p><p>Outlook</p><p>Up.</p>"
+    _release_fetch(monkeypatch, _headers_page(("EX-99.1", "pr.htm")), ["pr.htm"], release)
+    rel = edgar.latest_earnings_release(1, date(2026, 12, 14))
+    assert rel["headline"].startswith("Example Corp Reports Record Revenue of $57.0 Billion")
