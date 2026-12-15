@@ -14,8 +14,10 @@ def create_market_analyst(llm):
 
     def market_analyst_node(state):
         current_date = state["trade_date"]
-        instrument_context = get_instrument_context_from_state(state)
+        instrument_context = get_instrument_context_from_state(state, "market")
 
+        if state.get("audit",{}).get("facts",{}).get("moves"):
+            instrument_context += "\nLargest daily moves (adjusted, percent): " + str(state["audit"]["facts"]["moves"])
         tools = [
             get_stock_data,
             get_indicators,
@@ -51,7 +53,7 @@ Volume-Based Indicators:
 
 Before writing the final report, call get_verified_market_snapshot for this ticker and the current date, and treat it as the source of truth for any exact OHLCV, price-level, or indicator-value claim. If another tool's output conflicts with the verified snapshot, flag the discrepancy rather than inventing a reconciled number. Do not claim historical validation, support/resistance bounces, or exact percentage moves unless they are directly supported by tool output with concrete dates and prices.
 
-Write a very detailed and nuanced report of the trends you observe. Provide specific, actionable insights with supporting evidence to help traders make informed decisions."""
+Write a concise report of the trends you observe. Provide specific, actionable insights with supporting evidence to help traders make informed decisions."""
             + """ Make sure to append a Markdown table at the end of the report to organize key points in the report, organized and easy to read."""
             + get_language_instruction()
         )
@@ -64,8 +66,8 @@ Write a very detailed and nuanced report of the trends you observe. Provide spec
                     " Use the provided tools to progress towards answering the question."
                     " If you are unable to fully answer, that's OK; another assistant with different tools"
                     " will help where you left off. Execute what you can to make progress."
-                    " If you or any other assistant has the FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** or deliverable,"
-                    " prefix your response with FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** so the team knows to stop."
+                    " Do not give a buy, hold or sell recommendation; the rating is decided later,"
+                    " after the debate, by the Portfolio Manager."
                     " You have access to the following tools: {tool_names}."
                     " Today's date is {current_date}; treat it as 'now' for all analysis and tool-call date ranges. {instrument_context}\n"
                     "{system_message}",
@@ -74,12 +76,16 @@ Write a very detailed and nuanced report of the trends you observe. Provide spec
             ]
         )
 
+        if state.get("audit", {}).get("mode", "live") != "live":
+            tools = []
+            system_message = "Use only the archived evidence for your role. Identify unavailable data."
         prompt = prompt.partial(system_message=system_message)
         prompt = prompt.partial(tool_names=", ".join([tool.name for tool in tools]))
         prompt = prompt.partial(current_date=current_date)
         prompt = prompt.partial(instrument_context=instrument_context)
 
-        chain = prompt | llm.bind_tools(tools)
+        live = state.get("audit", {}).get("mode","live") == "live"
+        chain = prompt | (llm.bind_tools(tools) if live else llm)
 
         result, report = invoke_tool_analyst(chain, state["messages"])
 

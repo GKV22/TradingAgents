@@ -119,11 +119,14 @@ export default function Analysis() {
       setSections(prev => {
         if (prev.some(s => s.section === ev.section)) return prev
         setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60)
-        return [...prev, {
+        const item = {
           section: ev.section as string,
           title: ev.title as string,
           content: ev.content as string,
-        }]
+        }
+        if (item.section === 'decision_summary') return [item, ...prev]
+        if (item.section === 'final_trade_decision') return [item, ...prev]
+        return [...prev, item]
       })
     } else if (t === 'stats') {
       setStats(ev as unknown as Stats)

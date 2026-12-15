@@ -125,7 +125,7 @@ def _select_diverse(policies: list[dict], max_policies: int) -> list[dict]:
 
 def load_approved_policies(
     applies_to: list[str] | None = None,
-    max_policies: int = 25,
+    max_policies: int = 25, *, role=None, ids=None,
 ) -> str:
     """Return approved policies as a formatted markdown block, or empty string.
 
@@ -142,12 +142,18 @@ def load_approved_policies(
 
     wanted = set(applies_to or [])
     policies: list[dict] = []
-    for p in POLICIES_DIR.glob("*.yaml"):
+    for p in sorted(POLICIES_DIR.glob("*.yaml")):
         try:
             with p.open(encoding="utf-8") as f:
                 policy = yaml.safe_load(f)
             if not policy or policy.get("status") != "approved":
                 continue
+            roles = policy.get("roles") or []
+            if roles and role not in roles:
+                continue
+            if role in ("market", "news", "social") and policy.get("category") == "valuation_error":
+                continue
+            policy.setdefault("policy_id", p.stem)
             scope: list[str] = policy.get("applies_to") or []
             if not scope or wanted.intersection(scope):
                 policies.append(policy)
@@ -163,11 +169,17 @@ def load_approved_policies(
     policies = _select_diverse(scoped, max_policies)
     policies += _select_diverse(universal, max_policies - len(policies))
 
-    lines = ["**Standing Research Quality Rules (approved from prior analyses):**\n"]
-    for i, pol in enumerate(policies, 1):
+    # Bullets, not numbers: a number depends on load order and means nothing to
+    # the reader of a report, and numbered rules get cited ("per rule 13").
+    lines = ["**Standing Research Quality Rules (approved from prior analyses):**",
+             "Apply these rules in your work but do not cite, number or quote them: "
+             "say what you did and why in plain words.\n"]
+    for pol in policies:
+        if ids is not None:
+            ids.append(pol["policy_id"])
         scope_str = ", ".join(pol.get("applies_to") or []) or "all analyses"
         rule = (pol.get("rule") or "").strip()
         sev = (pol.get("severity") or "").upper()
-        lines.append(f"{i}. [{sev}] {rule}  *(scope: {scope_str})*")
+        lines.append(f"- [{sev}] {rule}  *(scope: {scope_str})*")
 
     return "\n".join(lines) + "\n"

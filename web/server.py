@@ -12,11 +12,13 @@ from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
 
 from web import model_list
 from web.settings import (
@@ -32,11 +34,60 @@ _DIST = Path(__file__).parent / "frontend" / "dist"
 
 app = FastAPI(title="TradingAgents Web UI")
 
+_VITE_DEV_ORIGIN = "http://localhost:5173"
+_STATE_CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _origin_allowed(origin: str, host: str) -> bool:
+    """True when ``origin`` is this server itself (or the Vite dev server in dev mode)."""
+    if origin == _VITE_DEV_ORIGIN and os.getenv("TRADINGAGENTS_WEB_DEV") == "1":
+        return True
+    try:
+        parsed = urlparse(origin)
+        return bool(host) and parsed.scheme in ("http","https") and parsed.netloc == host
+    except ValueError:
+        return False
+
+
+class RefuseCrossSiteWrites:
+    """Refuse state-changing requests that another website's page sent.
+
+    The server has no login, so any page open in the same browser could
+    otherwise approve a policy, change settings or stop a run with a plain
+    cross-site POST. Browsers put an ``Origin`` header on such requests;
+    clients that send none (curl, scripts) are not browsers and pass.
+
+    Plain ASGI rather than ``@app.middleware`` so the analysis event stream
+    passes through untouched.
+    """
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in _STATE_CHANGING_METHODS:
+            headers = Headers(scope=scope)
+            origin = headers.get("origin")
+            if origin is not None and (not _origin_allowed(origin, headers.get("host", ""))
+                                       or not origin.startswith(scope["scheme"] + "://")):
+                refusal = JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+                await refusal(scope, receive, send)
+                return
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(RefuseCrossSiteWrites)
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"],
+                   www_redirect=False)
+
+
 # CORS for local Vite dev server — only when TRADINGAGENTS_WEB_DEV=1
 if os.getenv("TRADINGAGENTS_WEB_DEV") == "1":
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173"],
+        allow_origins=[_VITE_DEV_ORIGIN],
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -47,6 +98,25 @@ _executor = ThreadPoolExecutor(max_workers=1)
 
 
 # ── Settings endpoints ─────────────────────────────────────────────────────
+
+
+@app.get("/api/performance")
+def performance(days: int = 30, mode: str = ""):
+    from tradingagents.evaluator import CASES_DIR
+    from tradingagents.outcomes import scoreboard
+    if not 1 <= days <= 3650 or mode not in ("","live","legacy","historical"):
+        raise HTTPException(status_code=422, detail="Invalid performance filter")
+    cases = []
+    skipped = 0
+    for path in CASES_DIR.glob("*.json"):
+        try:
+            case = json.loads(path.read_text(encoding="utf8"))
+            scoreboard([case],days)
+            cases.append(case)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            skipped += 1
+    from tradingagents.run_record import diagnostics
+    return dict(scoreboard(cases,days,mode),skipped=skipped,diagnostics=diagnostics(mode))
 
 
 @app.get("/api/settings")
@@ -167,13 +237,6 @@ async def analyze(body: dict) -> StreamingResponse:
                 debug=False,
                 callbacks=[stats],
             )
-            # Score earlier same-ticker decisions, then build the same initial
-            # state as the CLI/propagate paths: resolved identity, memory-log
-            # context and sector-scoped approved policies.
-            try:
-                graph._resolve_pending_entries(ticker)
-            except Exception as exc:  # best-effort; never block the run
-                print(f"Pending memory entries not resolved: {exc}", flush=True)
             init_state = graph.build_initial_state(ticker, date)
             args = graph.propagator.get_graph_args(callbacks=[stats])
 
@@ -191,40 +254,16 @@ async def analyze(body: dict) -> StreamingResponse:
                 trace.append(chunk)
 
             if trace and not _cancel_flag.is_set():
-                # Each chunk is a per-node delta — scan all to find key fields.
-                final_trade_decision = ""
-                analyst_review_text = ""
-                for chunk in trace:
-                    if chunk.get("final_trade_decision"):
-                        final_trade_decision = chunk["final_trade_decision"]
-                    if chunk.get("analyst_review"):
-                        analyst_review_text = chunk["analyst_review"]
-
-                decision = graph.process_signal(final_trade_decision)
-                if final_trade_decision:
-                    graph.memory_log.store_decision(
-                        ticker=ticker,
-                        trade_date=date,
-                        final_trade_decision=final_trade_decision,
-                    )
-
-                # Post-analysis evaluation: parse critic YAML → log + policy candidates.
-                if analyst_review_text:
-                    run_id = f"{ticker}-{date}-{int(time.time())}"
-                    try:
-                        from web.evaluator import evaluate_run
-
-                        record = evaluate_run(
-                            run_id, ticker, date, analyst_review_text, final_trade_decision
-                        )
-                        loop.call_soon_threadsafe(queue.put_nowait, {
-                            "type": "evaluation",
-                            "verdict": record.get("overall_verdict"),
-                            "new_rules": sum(1 for e in record["errors"] if e.get("reusable_rule")),
-                        })
-                    except Exception:
-                        pass  # never let evaluation failure break the SSE stream
-
+                from tradingagents.run_record import sections
+                final = trace[-1]
+                record = final.get("run_record", {})
+                final_text = final.get("final_trade_decision","")
+                decision = record.get("rating") or graph.process_signal(final_text)
+                report_sections.clear()
+                report_sections.update({name:(name,body) for name,body in sections(final)})
+                loop.call_soon_threadsafe(queue.put_nowait, {
+                    "type":"evaluation", "verdict":record.get("verdict","unknown"),
+                    "new_rules":record.get("new_rules",0)})
                 _save_report(decision)
                 loop.call_soon_threadsafe(
                     queue.put_nowait, {"type": "complete", "decision": decision}
@@ -343,26 +382,9 @@ def _translate_chunk(
         if judge and "investment_plan" not in _emitted_sections:
             # Emit all research team sections together once judge has decided,
             # so each section contains the complete accumulated history.
-            if bull:
-                events.append(
-                    {
-                        "type": "report_section",
-                        "section": "bull_report",
-                        "title": _SECTION_TITLES["bull_report"],
-                        "content": bull,
-                    }
-                )
-                _emitted_sections.add("bull_report")
-            if bear:
-                events.append(
-                    {
-                        "type": "report_section",
-                        "section": "bear_report",
-                        "title": _SECTION_TITLES["bear_report"],
-                        "content": bear,
-                    }
-                )
-                _emitted_sections.add("bear_report")
+            if debate.get("history"):
+                events.append({"type":"report_section","section":"debate_history",
+                               "title":"Research debate", "content":debate["history"]})
             events.append(
                 {
                     "type": "report_section",
@@ -415,36 +437,9 @@ def _translate_chunk(
         if judge and "final_trade_decision" not in _emitted_sections:
             # Emit all risk team sections together once PM has decided,
             # so each section contains the complete accumulated history.
-            if agg:
-                events.append(
-                    {
-                        "type": "report_section",
-                        "section": "aggressive_report",
-                        "title": _SECTION_TITLES["aggressive_report"],
-                        "content": agg,
-                    }
-                )
-                _emitted_sections.add("aggressive_report")
-            if con:
-                events.append(
-                    {
-                        "type": "report_section",
-                        "section": "conservative_report",
-                        "title": _SECTION_TITLES["conservative_report"],
-                        "content": con,
-                    }
-                )
-                _emitted_sections.add("conservative_report")
-            if neu:
-                events.append(
-                    {
-                        "type": "report_section",
-                        "section": "neutral_report",
-                        "title": _SECTION_TITLES["neutral_report"],
-                        "content": neu,
-                    }
-                )
-                _emitted_sections.add("neutral_report")
+            if risk.get("history"):
+                events.append({"type":"report_section","section":"risk_history",
+                               "title":"Risk debate", "content":risk["history"]})
             events.append(
                 {
                     "type": "report_section",
@@ -480,6 +475,11 @@ def _translate_chunk(
         events.append({"type": "agent_status", "agent": "Report Critic", "status": "completed"})
 
     # ── Stats ─────────────────────────────────────────────────────────────
+    if chunk.get("run_record",{}).get("summary") and "decision_summary" not in _emitted_sections:
+        events.append({"type":"report_section", "section":"decision_summary",
+                       "title":"Decision summary", "content":chunk["run_record"]["summary"]})
+        _emitted_sections.add("decision_summary")
+
     s = stats_handler.get_stats()
     events.append(
         {
@@ -550,7 +550,7 @@ if _DIST.exists():
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str) -> FileResponse:
-        file = _DIST / full_path
-        if file.exists() and file.is_file():
+        file = (_DIST / full_path).resolve()
+        if file.is_relative_to(_DIST.resolve()) and file.is_file():
             return FileResponse(str(file))
         return FileResponse(str(_DIST / "index.html"))

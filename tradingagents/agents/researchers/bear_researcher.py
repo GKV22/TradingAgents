@@ -1,4 +1,5 @@
 from tradingagents.agents.utils.agent_utils import (
+    append_turn,
     get_instrument_context_from_state,
     get_language_instruction,
 )
@@ -15,7 +16,7 @@ def create_bear_researcher(llm):
         sentiment_report = state["sentiment_report"]
         news_report = state["news_report"]
         fundamentals_report = state["fundamentals_report"]
-        instrument_context = get_instrument_context_from_state(state)
+        instrument_context = get_instrument_context_from_state(state, "bear")
         if current_response.strip():
             engagement = (
                 "Answer the last bull argument point by point — quote the specific claim, then "
@@ -55,8 +56,8 @@ Market research report: {market_research_report}
 Social media sentiment report: {sentiment_report}
 Latest world affairs news: {news_report}
 {fundamentals_label}: {fundamentals_report}
-Conversation history of the debate: {history}
-Your own previous arguments (do not repeat them): {bear_history}
+
+Your own previous arguments (do not repeat them): {bear_history[-900:]}
 Last bull argument: {current_response or '(none yet — you open the debate)'}
 Use this information to deliver a compelling bear argument, refute the bull's claims, and engage in a dynamic debate that demonstrates the risks and weaknesses of investing in the {target_label}.
 """ + get_language_instruction()
@@ -66,8 +67,8 @@ Use this information to deliver a compelling bear argument, refute the bull's cl
         argument = f"Bear Analyst: {response.content}"
 
         new_investment_debate_state = {
-            "history": history + "\n" + argument,
-            "bear_history": bear_history + "\n" + argument,
+            "history": append_turn(history, "Bear Analyst", response.content),
+            "bear_history": append_turn(bear_history, "Bear Analyst", response.content),
             "bull_history": investment_debate_state.get("bull_history", ""),
             "current_response": argument,
             "count": investment_debate_state["count"] + 1,

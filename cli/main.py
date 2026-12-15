@@ -1237,6 +1237,8 @@ def run_analysis(checkpoint: bool | None = None):
         for chunk in trace:
             final_state.update(chunk)
 
+        if final_state.get("run_record"):
+            message_buffer.add_message("System", final_state["run_record"]["summary"])
         # Update all agent statuses to completed
         for agent in message_buffer.agent_status:
             message_buffer.update_agent_status(agent, "completed")

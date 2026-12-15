@@ -16,8 +16,11 @@ def create_news_analyst(llm):
         current_date = state["trade_date"]
         asset_type = state.get("asset_type", "stock")
         asset_label = "company" if asset_type == "stock" else "asset"
-        instrument_context = get_instrument_context_from_state(state)
+        instrument_context = get_instrument_context_from_state(state, "news")
 
+        if state.get("audit",{}).get("facts",{}).get("moves"):
+            instrument_context += ("\nMatch these dates to documented same-day headlines where available. "
+                                   "Do not infer a cause. " + str(state["audit"]["facts"]["moves"]))
         tools = [
             get_news,
             get_global_news,
@@ -26,7 +29,7 @@ def create_news_analyst(llm):
         ]
 
         system_message = (
-            f"You are a news researcher tasked with analyzing recent news and trends over the past week. Please write a comprehensive report of the current state of the world that is relevant for trading and macroeconomics. Use the available tools: get_news(ticker, start_date, end_date) for {asset_label}-specific news by ticker symbol, get_global_news(curr_date, look_back_days, limit) for broader macroeconomic news, get_macro_indicators(indicator, curr_date, look_back_days) to ground macro commentary in actual data from FRED (e.g. 'cpi', 'core_pce', 'unemployment', 'fed_funds_rate', '10y_treasury', 'yield_curve'), and get_prediction_markets(topic, limit) for supplementary market-implied probabilities."
+            f"You are a news researcher tasked with analyzing recent news and trends over the past week. Lead with relevant events and the dated macro snapshot. Keep it concise. Use the available tools: get_news(ticker, start_date, end_date) for {asset_label}-specific news by ticker symbol, get_global_news(curr_date, look_back_days, limit) for broader macroeconomic news, get_macro_indicators(indicator, curr_date, look_back_days) to ground macro commentary in actual data from FRED (e.g. 'cpi', 'core_pce', 'unemployment', 'fed_funds_rate', '10y_treasury', 'yield_curve'), and get_prediction_markets(topic, limit) for supplementary market-implied probabilities."
             + """
 
 Signal hierarchy — apply strictly:
@@ -48,8 +51,8 @@ Provide specific, actionable insights with supporting evidence. Clearly label th
                     " Use the provided tools to progress towards answering the question."
                     " If you are unable to fully answer, that's OK; another assistant with different tools"
                     " will help where you left off. Execute what you can to make progress."
-                    " If you or any other assistant has the FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** or deliverable,"
-                    " prefix your response with FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** so the team knows to stop."
+                    " Do not give a buy, hold or sell recommendation; the rating is decided later,"
+                    " after the debate, by the Portfolio Manager."
                     " You have access to the following tools: {tool_names}."
                     " Today's date is {current_date}; treat it as 'now' for all analysis and tool-call date ranges. {instrument_context}\n"
                     "{system_message}",
@@ -58,12 +61,16 @@ Provide specific, actionable insights with supporting evidence. Clearly label th
             ]
         )
 
+        if state.get("audit", {}).get("mode", "live") != "live":
+            tools = []
+            system_message = "Use only the archived evidence for your role. Identify unavailable data."
         prompt = prompt.partial(system_message=system_message)
         prompt = prompt.partial(tool_names=", ".join([tool.name for tool in tools]))
         prompt = prompt.partial(current_date=current_date)
         prompt = prompt.partial(instrument_context=instrument_context)
 
-        chain = prompt | llm.bind_tools(tools)
+        live = state.get("audit", {}).get("mode","live") == "live"
+        chain = prompt | (llm.bind_tools(tools) if live else llm)
         result, report = invoke_tool_analyst(chain, state["messages"])
 
         return {

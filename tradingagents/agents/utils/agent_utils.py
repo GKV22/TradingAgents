@@ -209,7 +209,7 @@ def invoke_tool_analyst(chain, messages, retries: int = 1):
     return result, f"{banner}\n\n{content}".rstrip()
 
 
-def get_instrument_context_from_state(state: Mapping[str, Any]) -> str:
+def get_instrument_context_from_state(state: Mapping[str, Any], role=None) -> str:
     """Return the instrument context for the current run.
 
     Prefers the identity-resolved context computed once at run start and
@@ -228,13 +228,72 @@ def get_instrument_context_from_state(state: Mapping[str, Any]) -> str:
             str(state["company_of_interest"]),
             state.get("asset_type", "stock"),
         )
+    audit = state.get("audit", {})
     fact_sheet = state.get("fact_sheet")
+    if role and audit:
+        import json
+        import re
+        scope = {"market": ("Price",), "news": ("Latest earnings",), "social": ()}
+        if role in scope:
+            parts = re.split(r"(?m)^### ", fact_sheet or "")
+            fact_sheet = "\n".join("### "+s for s in parts if s.startswith(scope[role]))
+        f = audit.get("frame", {})
+        if role == "fundamentals":
+            fact_sheet = "\n".join("### "+s for s in re.split(r"(?m)^### ",fact_sheet or "")[1:]
+                                  if not s.startswith("Price"))
+        if role not in scope:
+            relevant = {k:v for k,v in f.items() if k not in ("guidance","moves","quarters","pe_history")}
+            context += "\nVerified inputs and valuation " + json.dumps(relevant, default=str)
+        if role in ("news","research_manager","portfolio_manager","trader","critic"):
+            context += "\nDated macro observations " + json.dumps(audit.get("macro", {}))
+        if role in ("research_manager","trader"):
+            for k in ("market_report","news_report","sentiment_report","fundamentals_report"):
+                report = state.get(k, "")
+                context += "\n"+k+"\n"+report[:650]+"\n"+"\n".join(
+                    x for x in report.splitlines() if x.startswith("|"))[:850]
+        context += f"\nHorizon {f.get('horizon_months')} months. {audit.get('mode')} mode. "
+        if audit.get("mode") != "live":
+            context += "Only use supplied dated data. No live lookups. Flag gaps."
+        if role in ("research_manager","portfolio_manager"):
+            from tradingagents.validation import ACTIONS
+            context += ("\nFill all decision fields including actions, size as percent of normal, trigger, stop, "
+                        "fundamental invalidation, horizon_months and confidence 1-5. Use this action mapping "
+                        +json.dumps(ACTIONS)+". For bear, base and bull supply probabilities totaling 100 and "
+                        "multiples on the selected basis. Use next_forward_eps for a 12-month forward EPS frame. "
+                        "If unavailable leave scenarios empty. Explain assumption changes. Code calculates all prices. "
+                        "Lead with the conclusion. Limit narrative to 400 words. In free text give a Rating: line.")
+        if role in ("portfolio_manager","aggressive","neutral","conservative","trader"):
+            context += "\nResearch assumptions " + json.dumps(state.get("research_data",{}))
+        if role in ("bull","bear","aggressive","neutral","conservative"):
+            context += "\nChallenge assumptions in 200 words. No transaction proposal. Explain changed inputs."
+        if role == "trader":
+            context += "\nLimit the trade rationale to 180 words."
+        if role in ("market","news","social","fundamentals"):
+            context += "\nLead with conclusions. Limit to 250 words. "+{
+                "market":"Technicals only. No valuation or scenarios.",
+                "news":"Dated events and macro only. No valuation or scenarios.",
+                "social":"Sentiment and source quality only. No valuation or scenarios.",
+                "fundamentals":"Financial analysis only. Propose scenario assumptions and cite inputs."
+            }[role]
+    if not role and audit:
+        return context
     if isinstance(fact_sheet, str) and fact_sheet.strip():
         context = context.rstrip() + "\n\n" + fact_sheet
-    policies = state.get("research_policies")
+    policies = audit.get("policies", {}).get(role, state.get("research_policies"))
     if isinstance(policies, str) and policies.strip():
         context = context.rstrip() + "\n\n" + policies
     return context
+
+
+def append_turn(history: str, speaker: str, content: Any) -> str:
+    """Add one debate turn to a transcript, under its own heading.
+
+    Each turn starts on a fresh line after a blank line, so markdown the
+    speaker opens with (a heading, a table) renders as markdown and one turn
+    cannot run into the next.
+    """
+    turn = f"### {speaker}\n\n{str(content).strip()}"
+    return f"{history.rstrip()}\n\n{turn}" if history.strip() else turn
 
 
 def create_msg_delete():

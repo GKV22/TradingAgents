@@ -26,7 +26,7 @@ def create_portfolio_manager(llm):
     structured_llm = bind_structured(llm, PortfolioDecision, "Portfolio Manager")
 
     def portfolio_manager_node(state) -> dict:
-        instrument_context = get_instrument_context_from_state(state)
+        instrument_context = get_instrument_context_from_state(state, "portfolio_manager")
 
         history = state["risk_debate_state"]["history"]
         risk_debate_state = state["risk_debate_state"]
@@ -49,9 +49,11 @@ def create_portfolio_manager(llm):
 **Rating Scale** (use exactly one):
 - **Buy**: Strong conviction to enter or add to position
 - **Overweight**: Favorable outlook, gradually increase exposure
-- **Hold**: Maintain current position, no action needed; also use if core data quality issues prevent a reliable directional call
+- **Hold**: Maintain current position, no action needed
 - **Underweight**: Reduce exposure, take partial profits
 - **Sell**: Exit position or avoid entry
+
+Missing, poor or disputed data is not a reason to choose Hold: leave out what cannot be verified, say so, lower confidence and position size, and still give the rating the remaining evidence supports.
 
 **Context:**
 - Research Manager's investment plan: **{research_plan}**
@@ -62,31 +64,19 @@ def create_portfolio_manager(llm):
 
 ---
 
-**The `investment_thesis` field must contain all five sections in order:**
-
-**Section 1 — Verified Facts:** Table of every key figure used in the analysis (current price, 50-day SMA, 200-day SMA, 52W high/low, trailing EPS with GAAP/adjusted label and period, forward EPS with source, forward P/E, PEG with growth rate cited, revenue TTM, gross/operating margins, FCF, net debt, guidance exact wording). Label GAAP vs adjusted and period for each.
-
-**Section 2 — Disputed Assumptions:** Every claim in the debate that is an assumption not yet supported by fetched data. For each: the assumption, why it is uncertain, what evidence would confirm or deny it. Use conditional framing ("if consensus EPS is achieved...") not rhetorical certainty ("earnings will recover").
-
-**Section 3 — Scenario Model:** Bear/Base/Bull table — EPS or EBITDA assumption (state basis), applied multiple (and why), implied price, probability weight. Weights sum to 100%. Include probability-weighted expected value.
-
-**Section 4 — Decision:** Rating, entry trigger (price AND volume conditions), position sizing based on distance to invalidation level, technical invalidation (ATR-derived or named zone — a stop tighter than 0.5× ATR is a noise stop, flag it), fundamental invalidation (specific metrics and thresholds).
-
-**Section 5 — Data Quality Report:** List contradictions (SMA labels vs values, margin figures that don't reconcile, guidance characterisation mismatches), assumptions presented as facts, missing data. Rate overall reliability. If core numbers don't reconcile, add **DO-NOT-TRADE** flag with explanation.
-
-**Hard rules — violations make the output unusable:**
-- Do NOT fabricate portfolio holdings, entry prices, fund mandates, or any position context not from the debate.
-- Do NOT present scenarios as certainties.
-- If the forward EPS in any valuation multiple is not sourced from fetched data, flag it in Section 5 and mark the resulting multiple as unverified.
+Explain the evidence, assumptions and risks. Do not invent holdings or unsupported figures.
+Use the structured fields. Do not repeat tables, prices or targets in the narrative.
 
 {NO_EXTERNAL_TOOLS}{get_language_instruction()}"""
 
+        captured = {}
         final_trade_decision = invoke_structured_or_freetext(
             structured_llm,
             llm,
             prompt,
             render_pm_decision,
             "Portfolio Manager",
+            capture=captured,
         )
 
         new_risk_debate_state = {
@@ -102,7 +92,11 @@ def create_portfolio_manager(llm):
             "count": risk_debate_state["count"],
         }
 
+        from tradingagents.validation import validate
+        checks = validate(state.get("audit", {}).get("frame", {}), captured, state.get("research_data",{}))
         return {
+            "decision_data": captured,
+            "validation": checks,
             "risk_debate_state": new_risk_debate_state,
             "final_trade_decision": final_trade_decision,
         }

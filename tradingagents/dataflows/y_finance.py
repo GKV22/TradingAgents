@@ -271,7 +271,7 @@ def get_stockstats_indicator(
     return str(indicator_value)
 
 
-_LIVE_WINDOW_DAYS = 7
+_LIVE_WINDOW_DAYS = 0
 
 
 def _earnings_calendar_section(ticker_obj, curr_date: str | None) -> str:
@@ -279,7 +279,7 @@ def _earnings_calendar_section(ticker_obj, curr_date: str | None) -> str:
 
     yfinance's calendar is "as of now", so for a historical ``curr_date`` it
     would leak future information; it is only included when ``curr_date`` is
-    within a week of today. Best-effort: any failure yields an empty string.
+    the current day. Best-effort: any failure yields an empty string.
     """
     try:
         as_of = datetime.strptime(curr_date, "%Y-%m-%d").date() if curr_date else None
@@ -334,7 +334,10 @@ def get_fundamentals(
     ticker: Annotated[str, "ticker symbol of the company"],
     curr_date: Annotated[str, "current date (not used for yfinance)"] = None
 ):
-    """Get company fundamentals overview from yfinance."""
+    """Current vendor snapshots are unavailable for other dates."""
+    from datetime import date
+    if curr_date and str(curr_date) != date.today().isoformat():
+        return "Current-only fundamentals unavailable for this date. Use the dated fact sheet."
     canonical = normalize_symbol(ticker)
     try:
         ticker_obj = yf.Ticker(canonical)

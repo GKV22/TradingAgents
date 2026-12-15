@@ -93,46 +93,86 @@ class GraphSetup:
         # Create workflow
         workflow = StateGraph(AgentState)
 
-        # Add analyst nodes to the graph
+        from tradingagents.run_record import measured, finish
+        parallel = getattr(self, "parallel", False)
+
+        def isolated(spec, analyst):
+            # Each branch has its own message reducer and tool results. No messages
+            # or non-analyst fields are merged back into the parent conversation.
+            private = StateGraph(AgentState)
+            private.add_node(spec.agent_node, analyst)
+            private.add_node(spec.tool_node, self.tool_nodes[spec.key])
+            private.add_edge(START, spec.agent_node)
+            private.add_conditional_edges(
+                spec.agent_node, getattr(self.conditional_logic, f"should_continue_{spec.key}"),
+                {spec.tool_node:spec.tool_node, spec.clear_node:END})
+            private.add_edge(spec.tool_node, spec.agent_node)
+            graph = private.compile(checkpointer=False)
+
+            def branch(state):
+                result = graph.invoke(dict(state, messages=[("human",state["company_of_interest"])]))
+                return {spec.report_key:result[spec.report_key]}
+            return branch
+
         for spec in plan.specs:
-            workflow.add_node(spec.agent_node, analyst_factories[spec.key]())
-            workflow.add_node(spec.clear_node, create_msg_delete())
-            workflow.add_node(spec.tool_node, self.tool_nodes[spec.key])
+            agent = analyst_factories[spec.key]()
+            if parallel:
+                agent = isolated(spec, agent)
+            else:
+                workflow.add_node(spec.clear_node, create_msg_delete())
+                workflow.add_node(spec.tool_node, self.tool_nodes[spec.key])
+            workflow.add_node(spec.agent_node, measured(spec.agent_node, agent))
 
         # Add other nodes
-        workflow.add_node("Bull Researcher", bull_researcher_node)
-        workflow.add_node("Bear Researcher", bear_researcher_node)
-        workflow.add_node("Research Manager", research_manager_node)
-        workflow.add_node("Trader", trader_node)
-        workflow.add_node("Aggressive Analyst", aggressive_analyst)
-        workflow.add_node("Neutral Analyst", neutral_analyst)
-        workflow.add_node("Conservative Analyst", conservative_analyst)
-        workflow.add_node("Portfolio Manager", portfolio_manager_node)
-        workflow.add_node("Report Critic", report_critic_node)
+        workflow.add_node("Bull Researcher", measured("Bull Researcher", bull_researcher_node))
+        workflow.add_node("Bear Researcher", measured("Bear Researcher", bear_researcher_node))
+        workflow.add_node("Research Manager", measured("Research Manager", research_manager_node))
+        workflow.add_node("Trader", measured("Trader", trader_node))
+        workflow.add_node("Aggressive Analyst", measured("Aggressive Analyst", aggressive_analyst))
+        workflow.add_node("Neutral Analyst", measured("Neutral Analyst", neutral_analyst))
+        workflow.add_node("Conservative Analyst", measured("Conservative Analyst", conservative_analyst))
+        workflow.add_node("Portfolio Manager", measured("Portfolio Manager", portfolio_manager_node))
+        workflow.add_node("Report Critic", measured("Report Critic", report_critic_node))
 
+        def record(state):
+            result = finish(state)
+            memory = getattr(self, "memory", None)
+            if memory and state.get("audit",{}).get("mode") == "live":
+                from tradingagents.evaluator import sync_memory
+                memory.store_decision(ticker=state["company_of_interest"], trade_date=state["trade_date"],
+                                      final_trade_decision=state["final_trade_decision"],
+                                      rating=result["run_record"]["rating"])
+                sync_memory(memory)
+            return result
+        workflow.add_node("Record decision", record)
         # Define edges
-        # Start with the first analyst
-        workflow.add_edge(START, plan.specs[0].agent_node)
+        if parallel:
+            for spec in plan.specs:
+                workflow.add_edge(START, spec.agent_node)
+            workflow.add_edge([spec.agent_node for spec in plan.specs], "Bull Researcher")
+        else:
+            # Start with the first analyst
+            workflow.add_edge(START, plan.specs[0].agent_node)
 
-        # Connect analysts in sequence
-        for i, spec in enumerate(plan.specs):
-            current_analyst = spec.agent_node
-            current_tools = spec.tool_node
-            current_clear = spec.clear_node
+            # Connect analysts in sequence
+            for i, spec in enumerate(plan.specs):
+                current_analyst = spec.agent_node
+                current_tools = spec.tool_node
+                current_clear = spec.clear_node
 
-            # Add conditional edges for current analyst
-            workflow.add_conditional_edges(
-                current_analyst,
-                getattr(self.conditional_logic, f"should_continue_{spec.key}"),
-                [current_tools, current_clear],
-            )
-            workflow.add_edge(current_tools, current_analyst)
+                # Add conditional edges for current analyst
+                workflow.add_conditional_edges(
+                    current_analyst,
+                    getattr(self.conditional_logic, f"should_continue_{spec.key}"),
+                    [current_tools, current_clear],
+                )
+                workflow.add_edge(current_tools, current_analyst)
 
-            # Connect to next analyst or to Bull Researcher if this is the last analyst
-            if i < len(plan.specs) - 1:
-                workflow.add_edge(current_clear, plan.specs[i + 1].agent_node)
-            else:
-                workflow.add_edge(current_clear, "Bull Researcher")
+                # Connect to next analyst or to Bull Researcher if this is the last analyst
+                if i < len(plan.specs) - 1:
+                    workflow.add_edge(current_clear, plan.specs[i + 1].agent_node)
+                else:
+                    workflow.add_edge(current_clear, "Bull Researcher")
 
         # Both research-debate edges share the complete DEBATE_PATH_MAP (#1088).
         for debate_node in ("Bull Researcher", "Bear Researcher"):
@@ -152,6 +192,7 @@ class GraphSetup:
             )
 
         workflow.add_edge("Portfolio Manager", "Report Critic")
-        workflow.add_edge("Report Critic", END)
+        workflow.add_edge("Report Critic", "Record decision")
+        workflow.add_edge("Record decision", END)
 
         return workflow
