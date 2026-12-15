@@ -1,4 +1,5 @@
 from tradingagents.agents.utils.agent_utils import (
+    append_turn,
     get_instrument_context_from_state,
     get_language_instruction,
 )
@@ -64,8 +65,8 @@ Use this information to deliver a compelling bull argument, refute the bear's co
         argument = f"Bull Analyst: {response.content}"
 
         new_investment_debate_state = {
-            "history": history + "\n" + argument,
-            "bull_history": bull_history + "\n" + argument,
+            "history": append_turn(history, "Bull Analyst", response.content),
+            "bull_history": append_turn(bull_history, "Bull Analyst", response.content),
             "bear_history": investment_debate_state.get("bear_history", ""),
             "current_response": argument,
             "count": investment_debate_state["count"] + 1,

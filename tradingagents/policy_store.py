@@ -163,11 +163,15 @@ def load_approved_policies(
     policies = _select_diverse(scoped, max_policies)
     policies += _select_diverse(universal, max_policies - len(policies))
 
-    lines = ["**Standing Research Quality Rules (approved from prior analyses):**\n"]
-    for i, pol in enumerate(policies, 1):
+    # Bullets, not numbers: a number depends on load order and means nothing to
+    # the reader of a report, and numbered rules get cited ("per rule 13").
+    lines = ["**Standing Research Quality Rules (approved from prior analyses):**",
+             "Apply these rules in your work but do not cite, number or quote them: "
+             "say what you did and why in plain words.\n"]
+    for pol in policies:
         scope_str = ", ".join(pol.get("applies_to") or []) or "all analyses"
         rule = (pol.get("rule") or "").strip()
         sev = (pol.get("severity") or "").upper()
-        lines.append(f"{i}. [{sev}] {rule}  *(scope: {scope_str})*")
+        lines.append(f"- [{sev}] {rule}  *(scope: {scope_str})*")
 
     return "\n".join(lines) + "\n"

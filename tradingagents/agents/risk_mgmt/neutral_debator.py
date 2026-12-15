@@ -1,4 +1,5 @@
 from tradingagents.agents.utils.agent_utils import (
+    append_turn,
     get_instrument_context_from_state,
     get_language_instruction,
 )
@@ -41,10 +42,10 @@ Engage actively by analyzing both sides critically, addressing weaknesses in the
         argument = f"Neutral Analyst: {response.content}"
 
         new_risk_debate_state = {
-            "history": history + "\n" + argument,
+            "history": append_turn(history, "Neutral Analyst", response.content),
             "aggressive_history": risk_debate_state.get("aggressive_history", ""),
             "conservative_history": risk_debate_state.get("conservative_history", ""),
-            "neutral_history": neutral_history + "\n" + argument,
+            "neutral_history": append_turn(neutral_history, "Neutral Analyst", response.content),
             "latest_speaker": "Neutral",
             "current_aggressive_response": risk_debate_state.get(
                 "current_aggressive_response", ""

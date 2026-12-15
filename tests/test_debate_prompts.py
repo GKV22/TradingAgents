@@ -69,3 +69,46 @@ def test_aggressive_does_not_repeat_table_in_later_rounds():
     p = _prompt(llm)
     assert "Do NOT repeat it" in p
     assert "Probability weight" not in p
+
+
+# ── How turns are recorded ─────────────────────────────────────────────────
+
+import pytest  # noqa: E402
+
+from tradingagents.agents.risk_mgmt.conservative_debator import create_conservative_debator  # noqa: E402
+from tradingagents.agents.risk_mgmt.neutral_debator import create_neutral_debator  # noqa: E402
+from tradingagents.agents.utils.agent_utils import append_turn  # noqa: E402
+
+
+def test_append_turn_puts_each_turn_under_its_own_heading():
+    first = append_turn("", "Bull Analyst", "# The case\nRevenue is growing.")
+    assert first == "### Bull Analyst\n\n# The case\nRevenue is growing."
+    both = append_turn(first, "Bear Analyst", "## Rebuttal\nGrowth is priced in.\n")
+    assert both == first + "\n\n### Bear Analyst\n\n## Rebuttal\nGrowth is priced in."
+
+
+@pytest.mark.parametrize("make, state_key, own_key, speaker", [
+    (create_bull_researcher, "investment_debate_state", "bull_history", "Bull Analyst"),
+    (create_bear_researcher, "investment_debate_state", "bear_history", "Bear Analyst"),
+    (create_aggressive_debator, "risk_debate_state", "aggressive_history", "Aggressive Analyst"),
+    (create_conservative_debator, "risk_debate_state", "conservative_history", "Conservative Analyst"),
+    (create_neutral_debator, "risk_debate_state", "neutral_history", "Neutral Analyst"),
+])
+def test_turn_that_opens_with_a_heading_keeps_it_at_line_start(make, state_key, own_key, speaker):
+    llm = MagicMock()
+    llm.invoke.return_value.content = "# My case\nBody."
+    out = make(llm)(_state(history="### Someone\n\nEarlier turn."))[state_key]
+    expected = f"### {speaker}\n\n# My case\nBody."
+    assert out["history"] == "### Someone\n\nEarlier turn.\n\n" + expected
+    assert out[own_key] == expected
+    # A heading glued to the speaker label ("Bear Analyst: # My case") prints as text.
+    assert "Analyst: #" not in out["history"]
+
+
+def test_debate_routing_still_sees_who_spoke_last():
+    llm = MagicMock()
+    llm.invoke.return_value.content = "# My case"
+    bull = create_bull_researcher(llm)(_state())["investment_debate_state"]
+    bear = create_bear_researcher(llm)(_state())["investment_debate_state"]
+    assert bull["current_response"].startswith("Bull")   # conditional_logic routes on this
+    assert bear["current_response"].startswith("Bear")

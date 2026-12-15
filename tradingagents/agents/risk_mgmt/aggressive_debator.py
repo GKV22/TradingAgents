@@ -1,4 +1,5 @@
 from tradingagents.agents.utils.agent_utils import (
+    append_turn,
     get_instrument_context_from_state,
     get_language_instruction,
 )
@@ -71,8 +72,8 @@ Be concise. Clear numbers and invalidation levels are more useful than rhetorica
         argument = f"Aggressive Analyst: {response.content}"
 
         new_risk_debate_state = {
-            "history": history + "\n" + argument,
-            "aggressive_history": aggressive_history + "\n" + argument,
+            "history": append_turn(history, "Aggressive Analyst", response.content),
+            "aggressive_history": append_turn(aggressive_history, "Aggressive Analyst", response.content),
             "conservative_history": risk_debate_state.get("conservative_history", ""),
             "neutral_history": risk_debate_state.get("neutral_history", ""),
             "latest_speaker": "Aggressive",

@@ -122,7 +122,17 @@ class TestSlotAllocation:
         for i in range(20):
             _write(policies_dir, f"P{i:02d}", category=f"cat{i % 4}")
         out = ps.load_approved_policies(max_policies=7)
-        assert sum(1 for line in out.splitlines() if line[:1].isdigit()) == 7
+        assert sum(1 for line in out.splitlines() if line.startswith("- [")) == 7
+
+    def test_rules_carry_no_numbers_to_cite(self, policies_dir):
+        # Numbers depend on load order and mean nothing to a reader, yet reports
+        # were full of "per rule 13". Bullets leave nothing to cite.
+        for i in range(3):
+            _write(policies_dir, f"P{i}", category=f"cat{i}", severity="major")
+        out = ps.load_approved_policies()
+        assert not any(line[:1].isdigit() for line in out.splitlines())
+        assert out.count("- [MAJOR]") == 3
+        assert "do not cite" in out.lower()
 
 
 def test_default_cap_fits_current_rule_library():

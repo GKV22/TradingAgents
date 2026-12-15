@@ -19,6 +19,8 @@ Directory layout (repo-root/policy_memory/):
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import uuid
 from datetime import date as date_type, datetime, timedelta
@@ -26,6 +28,7 @@ from typing import Any
 
 import yaml
 
+from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.policy_store import (
     CANDIDATES_DIR,
     CASES_DIR,
@@ -35,7 +38,18 @@ from tradingagents.policy_store import (
     POLICY_TAG_VOCABULARY,
 )
 
+logger = logging.getLogger(__name__)
+
 _SEVERITY_ORDER = {"critical": 0, "major": 1, "moderate": 2, "minor": 3}
+
+# A policy id becomes a file name. Ids are generated as upper-case letters,
+# digits and hyphens; anything else (a path separator, "..") is refused so a
+# request cannot reach a file outside the candidates folder.
+_POLICY_ID_RE = re.compile(r"[A-Z0-9-]{1,64}")
+
+
+def _valid_policy_id(policy_id: str) -> bool:
+    return isinstance(policy_id, str) and _POLICY_ID_RE.fullmatch(policy_id) is not None
 
 
 def _ensure_dirs() -> None:
@@ -143,6 +157,87 @@ def _write_case(
         json.dump(case, f, indent=2, ensure_ascii=False)
 
 
+# ── Outcomes: what happened after each saved decision ─────────────────────
+
+
+def _benchmark_for(ticker: str) -> str:
+    """Benchmark index for ``ticker``, from the config the reflection step uses."""
+    from tradingagents.default_config import DEFAULT_CONFIG
+
+    explicit = DEFAULT_CONFIG.get("benchmark_ticker")
+    if explicit:
+        return explicit
+    benchmark_map = DEFAULT_CONFIG.get("benchmark_map", {})
+    for suffix, benchmark in benchmark_map.items():
+        if suffix and ticker.upper().endswith(suffix.upper()):
+            return benchmark
+    return benchmark_map.get("", "SPY")
+
+
+def _close_on_or_before(symbol: str, day: str) -> float | None:
+    """Last close on or before ``day``; prices are adjusted for splits and dividends."""
+    from tradingagents.dataflows.stockstats_utils import load_ohlcv
+
+    rows = load_ohlcv(symbol, day)
+    return float(rows["Close"].iloc[-1]) if len(rows) else None
+
+
+def _pct_change(start: float, end: float) -> float:
+    return round((end / start - 1) * 100, 2)
+
+
+def record_due_outcomes(today: date_type | None = None, close_fn=_close_on_or_before) -> int:
+    """Fill ``outcomes`` in every saved case for review dates that have passed.
+
+    An outcome is the price change from the decision date to the review date,
+    the benchmark's change over the same days, and the difference between
+    them. A case that cannot be priced (unknown ticker, no data, unreadable
+    file) is skipped and tried again next time; an outcome already recorded
+    is never recomputed. Returns the number of outcomes written.
+    """
+    today = today or date_type.today()
+    written = 0
+    for path in sorted(CASES_DIR.glob("*.json")):
+        try:
+            case = json.loads(path.read_text(encoding="utf-8"))
+            outcomes = dict(case.get("outcomes") or {})
+            due = [d for d in case.get("review_dates") or []
+                   if d not in outcomes and date_type.fromisoformat(d) < today]
+            if not due:
+                continue
+            # The ticker goes into a cache file name and a vendor request.
+            ticker = safe_ticker_component(case["ticker"])
+            benchmark = _benchmark_for(ticker)
+            start, bench_start = close_fn(ticker, case["date"]), close_fn(benchmark, case["date"])
+            if not start or not bench_start:
+                continue
+            added = 0
+            for review in due:
+                end, bench_end = close_fn(ticker, review), close_fn(benchmark, review)
+                if not end or not bench_end:
+                    continue
+                ret, bench_ret = _pct_change(start, end), _pct_change(bench_start, bench_end)
+                outcomes[review] = {
+                    "decision_close": start,
+                    "review_close": end,
+                    "return_pct": ret,
+                    "benchmark": benchmark,
+                    "benchmark_return_pct": bench_ret,
+                    "excess_return_pct": round(ret - bench_ret, 2),
+                    "recorded_at": datetime.utcnow().isoformat() + "Z",
+                }
+                added += 1
+            if added:
+                case["outcomes"] = outcomes
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text(json.dumps(case, indent=2, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, path)  # never leave a half-written case file
+                written += added
+        except Exception as exc:  # noqa: BLE001 — one bad case must not stop the rest
+            logger.warning("Outcome not recorded for %s: %s", path.name, exc)
+    return written
+
+
 def evaluate_run(
     run_id: str,
     ticker: str,
@@ -186,6 +281,11 @@ def evaluate_run(
 
     _write_case(run_id, ticker, date, decision_block, final_decision_text)
 
+    try:
+        record_due_outcomes()
+    except Exception as exc:  # noqa: BLE001 — scoring old cases must not fail this run
+        logger.warning("Due outcomes not recorded: %s", exc)
+
     return record
 
 
@@ -227,6 +327,8 @@ def list_approved() -> list[dict]:
 
 def approve_candidate(policy_id: str) -> bool:
     """Promote a pending candidate to approved. Returns True on success."""
+    if not _valid_policy_id(policy_id):
+        return False
     src = CANDIDATES_DIR / f"{policy_id}.yaml"
     if not src.exists():
         return False
@@ -246,6 +348,8 @@ def approve_candidate(policy_id: str) -> bool:
 
 def reject_candidate(policy_id: str) -> bool:
     """Mark a candidate as rejected (updates status in-place). Returns True on success."""
+    if not _valid_policy_id(policy_id):
+        return False
     src = CANDIDATES_DIR / f"{policy_id}.yaml"
     if not src.exists():
         return False

@@ -237,6 +237,17 @@ def get_instrument_context_from_state(state: Mapping[str, Any]) -> str:
     return context
 
 
+def append_turn(history: str, speaker: str, content: Any) -> str:
+    """Add one debate turn to a transcript, under its own heading.
+
+    Each turn starts on a fresh line after a blank line, so markdown the
+    speaker opens with (a heading, a table) renders as markdown and one turn
+    cannot run into the next.
+    """
+    turn = f"### {speaker}\n\n{str(content).strip()}"
+    return f"{history.rstrip()}\n\n{turn}" if history.strip() else turn
+
+
 def create_msg_delete():
     def delete_messages(state):
         """Clear messages and add a context-anchored placeholder.

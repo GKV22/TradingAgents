@@ -401,18 +401,57 @@ def _html_to_text(raw: str) -> str:
     return re.sub(r"\n\s*\n+", "\n", t).strip()
 
 
+_SHORTENED = " [shortened by TradingAgents]"
+_BULLET_CHARS = "•·●◦▪*-–—"
+# Section headings sit below the opening paragraph; lines above it are the
+# title block, whose sub-headlines often mention guidance ("Raises FY guidance").
+_OPENING_PARAGRAPH_CHARS = 200
+_OPENING_SEARCH_LINES = 60
+
+
+def _is_outlook_heading(line: str, loose: bool = False, bullets: bool = False) -> bool:
+    """A short heading such as "Financial Outlook" or "Fiscal 2027 Guidance:".
+
+    ``loose`` also takes headings with words after the keyword ("CFO Outlook
+    Commentary", "Guidance for Q3 FY 2027"); ``bullets`` allows bullet points.
+    """
+    heading = line.strip().rstrip(":").strip()
+    if not heading or len(heading) > 60 or (heading[0] in _BULLET_CHARS and not bullets):
+        return False
+    if loose:
+        return not heading.endswith(".") and any(
+            re.search(rf"\b{word}\b", heading) for word in _OUTLOOK_HEADINGS)
+    return heading.endswith(_OUTLOOK_HEADINGS)
+
+
+def _outlook_start(lowered: str) -> int | None:
+    """Offset of the outlook heading: the best match below the opening paragraph,
+    else any ending-with-keyword line (what was accepted before these rules)."""
+    lines = lowered.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    body = next((i for i, line in enumerate(lines[:_OPENING_SEARCH_LINES])
+                 if len(line) > _OPENING_PARAGRAPH_CHARS), 0)
+    for first, kwargs in ((body, {}), (body, {"loose": True}), (0, {"bullets": True})):
+        for i in range(first, len(lines)):
+            if _is_outlook_heading(lines[i], **kwargs):
+                return offsets[i]
+    return None
+
+
+def _boundary_before(text: str, limit: int, start: int = 0) -> int:
+    """Largest index in (start, limit] that follows a line end or a sentence end,
+    or ``start`` when there is none."""
+    line = text.rfind("\n", start, limit) + 1
+    sentence = max(text.rfind(p, start, limit) for p in (". ", "! ", "? ")) + 2
+    return max(line, sentence if sentence > 1 else 0, start)
+
+
 def extract_outlook(text: str) -> str | None:
     """Return the guidance/outlook section of an earnings release, or None."""
     lowered = text.lower()
-    start = None
-    offset = 0
-    for line in lowered.splitlines(keepends=True):
-        # A short heading line such as "Financial Outlook" or "Fiscal 2027 Guidance:".
-        heading = line.strip().rstrip(":").strip()
-        if len(heading) <= 60 and heading.endswith(_OUTLOOK_HEADINGS):
-            start = offset
-            break
-        offset += len(line)
+    start = _outlook_start(lowered)
     if start is None:
         return None
     # The first paragraph under the heading is often a disclaimer that itself
@@ -421,59 +460,145 @@ def extract_outlook(text: str) -> str | None:
     floor = lowered.find("\n", body)
     floor = floor if floor > 0 else body
     hits = [i for i in (lowered.find(m, floor) for m in _OUTLOOK_END_MARKERS) if i > 0]
-    end = min(hits + [start + OUTLOOK_MAX_CHARS])
-    return text[start:end].strip()
+    cap = start + OUTLOOK_MAX_CHARS
+    limit = min(hits + [cap])
+    if limit >= len(text):
+        return text[start:].strip()
+    # End on a whole line or sentence, never mid-sentence; say so when text
+    # was dropped from inside a paragraph or by the length cap.
+    end = _boundary_before(text, limit, body)
+    if end <= body:
+        end = limit
+    dropped = limit == cap or text[end - 1] != "\n"
+    return text[start:end].strip() + (_SHORTENED if dropped else "")
 
 
-HEADLINE_MAX_CHARS = 400
+HEADLINE_MAX_CHARS = 1200
 
 
 def _shorten(text: str, limit: int = HEADLINE_MAX_CHARS) -> str:
-    """Collapse whitespace; if too long, cut at the last sentence end and say so,
-    so a mid-word cut is not mistaken for a broken data feed."""
-    text = " ".join(text.split())
-    if len(text) <= limit:
-        return text
-    cut = text[:limit]
-    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
-    cut = cut[:end + 1] if end > 0 else cut[:cut.rfind(" ")] if " " in cut else cut
-    return cut + " [shortened by TradingAgents]"
+    """Collapse whitespace; if too long, cut at the last sentence or line end and
+    say so, so a mid-word cut is not mistaken for a broken data feed."""
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat
+    # Same length as ``flat``, but line ends survive so they count as boundaries.
+    lines = "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
+    end = _boundary_before(lines, limit)
+    cut = lines[:end] if end else lines[:limit].rsplit(" ", 1)[0]
+    return " ".join(cut.split()) + _SHORTENED
+
+
+def _document_list(base: str, accession: str) -> list[tuple[str, str]]:
+    """(document type, file name) for each HTML document in a filing, from the
+    filing's own document list; empty when the list cannot be read."""
+    try:
+        listing = html.unescape(
+            _fetch(f"{base}{accession}-index-headers.html").decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 — callers fall back or skip the filing
+        return []
+    return [(kind.upper(), name) for kind, name in re.findall(
+                r"(?i)<TYPE>([^\s<]+)[^<]*<SEQUENCE>[^<]*<FILENAME>([^\s<]+)", listing)
+            if re.fullmatch(r"[\w.\-]+\.html?", name, re.I) and ".." not in name]
+
+
+def _exhibit_from_document_list(base: str, accession: str) -> str | None:
+    """File name of the press release per the filing's own document list
+    (type EX-99.1, else the first EX-99), or None. File names follow no rule
+    ("q3fy27pr.htm"), so the declared document type is the reliable signal."""
+    docs = [(k, n) for k, n in _document_list(base, accession) if k.startswith("EX-99")]
+    return next((n for k, n in docs if k in ("EX-99.1", "EX-99.01")),
+                docs[0][1] if docs else None)
+
+
+def _filing_folder(cik: int, accession: str) -> str | None:
+    acc_path = accession.replace("-", "")
+    if not acc_path.isdigit():
+        return None
+    return f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc_path}/"
+
+
+def _reports_results(cik: int, accession: str) -> bool:
+    """True when the 8-K's own text has Item 2.02 (results of operations)."""
+    base = _filing_folder(cik, accession)
+    main = base and next((n for k, n in _document_list(base, accession) if k == "8-K"), None)
+    if not main:
+        return False
+    try:
+        text = _html_to_text(_fetch(base + main).decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 — an unreadable filing is not a release
+        return False
+    return re.search(r"(?i)\bitem\s*2\.02\b", text) is not None
+
+
+# 8-Ks carrying an exhibit but no Item 2.02 in the index are opened to check;
+# this bounds the extra requests per run.
+_UNTAGGED_8K_CHECKS = 8
 
 
 def latest_earnings_release(cik: int, as_of: date) -> dict | None:
-    """Latest 8-K with Item 2.02 filed on or before ``as_of``, with its outlook."""
-    recent = _submissions(cik).get("filings", {}).get("recent", {})
+    """Latest earnings-release 8-K filed on or before ``as_of``, with its outlook.
+
+    The EDGAR index normally lists Item 2.02 for these. Some filings list only
+    Item 9.01 (exhibits) although the 8-K itself says Item 2.02, so a newer
+    exhibit-bearing 8-K is opened to check before an older release is used.
+    A release filed on or before the end of the latest reported quarter is
+    about an earlier quarter: it comes back with ``predates_period`` set and
+    no text, so out-of-date guidance is never quoted as current.
+    """
+    subs = _submissions(cik)
+    recent = subs.get("filings", {}).get("recent", {})
     forms, items = recent.get("form", []), recent.get("items", [])
     dates, accs = recent.get("filingDate", []), recent.get("accessionNumber", [])
-    best = None
+    candidates = []  # (filed, index lists Item 2.02, accession)
     for i, form in enumerate(forms):
         filed = _d(dates[i]) if i < len(dates) else None
-        if form == "8-K" and "2.02" in (items[i] if i < len(items) else "") \
-                and filed and filed <= as_of and (best is None or filed > best[0]):
-            best = (filed, accs[i])
+        listed = items[i] if i < len(items) else ""
+        if form == "8-K" and filed and filed <= as_of and ("2.02" in listed or "9.01" in listed):
+            candidates.append((filed, "2.02" in listed, accs[i]))
+    best, checks = None, 0
+    for filed, tagged, acc in sorted(candidates, reverse=True):
+        if tagged:
+            best = (filed, acc)
+            break
+        if checks < _UNTAGGED_8K_CHECKS:
+            checks += 1
+            if _reports_results(cik, acc):
+                best = (filed, acc)
+                break
     if not best:
         return None
     filed, acc = best
-    acc_path = acc.replace("-", "")
-    if not acc_path.isdigit():
+    base = _filing_folder(cik, acc)
+    if not base:
         return None
-    base = f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc_path}/"
-    index = json.loads(_fetch(base + "index.json"))
-    docs = [it.get("name", "") for it in index.get("directory", {}).get("item", [])]
-    htm = [n for n in docs if n.lower().endswith((".htm", ".html"))]
-    # Prefer Exhibit 99.1 (the press release) over 99.2+ (supplements, slides).
-    exhibit = (
-        next((n for n in htm if re.search(r"(?i)(ex(hibit)?-?99[-_.]?0?1|_991|991\.)", n)), None)
-        or next((n for n in htm if re.search(r"(?i)ex(hibit)?-?99", n)), None)
-    )
+    reported = (_latest_periodic_filing(subs, as_of) or {}).get("period_end")
+    if reported and filed <= reported:
+        return {"filed": filed, "url": base, "exhibit": None, "outlook": None,
+                "headline": None, "predates_period": reported}
+    exhibit = _exhibit_from_document_list(base, acc)
+    if not exhibit:
+        index = json.loads(_fetch(base + "index.json"))
+        docs = [it.get("name", "") for it in index.get("directory", {}).get("item", [])]
+        htm = [n for n in docs if n.lower().endswith((".htm", ".html"))]
+        # Prefer Exhibit 99.1 (the press release) over 99.2+ (supplements, slides).
+        exhibit = (
+            next((n for n in htm if re.search(r"(?i)(ex(hibit)?-?99[-_.]?0?1|_991|991\.)", n)), None)
+            or next((n for n in htm if re.search(r"(?i)ex(hibit)?-?99", n)), None)
+        )
     if not exhibit or "/" in exhibit or ".." in exhibit:
-        return {"filed": filed, "url": base, "outlook": None, "headline": None}
+        # "exhibit": None tells the fact sheet the release was not read at all,
+        # which is not the same as a release with no outlook section.
+        return {"filed": filed, "url": base, "exhibit": None, "outlook": None, "headline": None}
     text = _html_to_text(_fetch(base + exhibit).decode("utf-8", "replace"))
-    headline_match = re.search(r"(?i)exhibit 99\.1\s*(.{0,600})", text, re.S)
+    # The release opens with its title and reported results, after an
+    # "Exhibit 99.1" label when the file carries one (many do not).
+    headline_match = re.search(r"(?i)exhibit 99\.1\s*(.{0,2000})", text, re.S)
     return {
         "filed": filed,
         "url": base + exhibit,
-        "headline": _shorten(headline_match.group(1)) if headline_match else None,
+        "exhibit": exhibit,
+        "headline": _shorten(headline_match.group(1) if headline_match else text[:2000]) or None,
         "outlook": extract_outlook(text),
     }
 

@@ -39,6 +39,9 @@ from .y_finance import _LIVE_WINDOW_DAYS, _earnings_calendar_section
 logger = logging.getLogger(__name__)
 
 _FILING_LAG = timedelta(days=45)
+# The vendor labels a quarter by calendar month end; a 52/53-week fiscal quarter
+# ends a few days earlier in SEC data (e.g. 27 Sep vs 30 Sep). Same quarter.
+_PERIOD_LABEL_TOLERANCE = timedelta(days=7)
 _ACTIONS = {"main": "maintains", "init": "initiates", "up": "upgrades to",
             "down": "downgrades to", "reit": "reiterates"}
 _MONTHS = ("January February March April May June July August September "
@@ -50,6 +53,11 @@ def _m(v) -> str:
     if v is None or pd.isna(v):
         return "n/a"
     return f"{'-' if v < 0 else ''}${abs(v) / 1e6:,.1f}M"
+
+
+def _net(v: float) -> str:
+    """Render as 'net cash $X' or 'net debt $X', so the sign is never left to the reader."""
+    return f"net {'cash' if v >= 0 else 'debt'} {_m(abs(v))}"
 
 
 def _pct(v) -> str:
@@ -110,6 +118,8 @@ def _price_section(sheet: _Sheet, symbol: str, trade_date: str) -> dict:
     sheet.section("Price (decision price — use this everywhere)")
     sheet.add(f"Decision price: **${price:.2f}**, close on {last['Date']:%Y-%m-%d} "
               "(latest complete session on or before the trade date)")
+    sheet.add("All prices here and in the price tools are adjusted for splits and dividends, "
+              "so an older close can differ slightly from the price quoted on that day")
     sheet.add(f"52-week range (closes up to that date): ${year['Close'].min():.2f} – "
               f"${year['Close'].max():.2f}; price is "
               f"{(price / year['Close'].max() - 1) * 100:+.1f}% vs the 52-week high")
@@ -153,7 +163,7 @@ def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date 
     inc = yf_retry(lambda: ticker_obj.quarterly_income_stmt)
     if bs is None or bs.empty:
         raise ValueError("no quarterly balance sheet")
-    cutoff = filed_period or (as_of - _FILING_LAG)
+    cutoff = filed_period + _PERIOD_LABEL_TOLERANCE if filed_period else as_of - _FILING_LAG
     cols = [c for c in bs.columns if pd.Timestamp(c).date() <= cutoff]
     if not cols:
         raise ValueError("no balance sheet period public by the trade date")
@@ -161,6 +171,8 @@ def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date 
     cash = _row(bs, ("Cash And Cash Equivalents",), col)
     sti = _row(bs, ("Other Short Term Investments",), col) or 0.0
     debt = _row(bs, ("Total Debt",), col)
+    # The vendor's "Total Debt" includes lease obligations, which are not borrowings.
+    leases = _row(bs, ("Capital Lease Obligations",), col) or 0.0
     shares_issued = _row(bs, ("Ordinary Shares Number", "Share Issued"), col)
     diluted = _row(inc, ("Diluted Average Shares",), col) if inc is not None and col in inc.columns else None
 
@@ -170,10 +182,16 @@ def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date 
         sheet.gaps.append("net cash not computed: the vendor balance sheet lacks "
                           + ("cash" if cash is None else "total debt"))
     else:
-        net_cash = cash + sti - debt
-        sheet.add(f"Cash {_m(cash)} + short-term investments {_m(sti)} − total debt {_m(debt)} "
-                  f"= **net {'cash' if net_cash >= 0 else 'debt'} {_m(abs(net_cash))}** "
-                  "(vendor 'Net Debt' fields may use other definitions; use this one)")
+        borrowings = max(debt - leases, 0.0)
+        net_cash = cash + sti - borrowings
+        line = (f"Cash {_m(cash)} + short-term investments {_m(sti)} − "
+                f"{'borrowings' if leases else 'total debt'} {_m(borrowings)} "
+                f"= **{_net(net_cash)}**")
+        if leases:
+            line += (f" before lease obligations. Lease obligations {_m(leases)} (operating and "
+                     f"finance leases) sit inside the vendor's 'Total Debt' {_m(debt)} but are "
+                     f"not borrowings; including them: {_net(net_cash - leases)}")
+        sheet.add(line + " (vendor 'Net Debt' fields may use other definitions; use this one)")
     if shares_issued:
         sheet.add(f"Shares outstanding: {shares_issued / 1e6:,.1f}M"
                   + (f"; diluted weighted-average (quarter): {diluted / 1e6:,.1f}M" if diluted else ""))
@@ -181,7 +199,12 @@ def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date 
            "balance_period": pd.Timestamp(col).date()}
     if price and shares_issued and net_cash is not None:
         mcap = price * shares_issued
-        sheet.add(f"Market cap at decision price: {_m(mcap)}; enterprise value: {_m(mcap - net_cash)}")
+        line = f"Market cap at decision price: {_m(mcap)}; enterprise value: {_m(mcap - net_cash)}"
+        if leases:
+            line += (f" before lease obligations ({_m(mcap - net_cash + leases)} including them). "
+                     "Operating cash flow and free cash flow are stated after operating-lease "
+                     "payments, so pair them with the before-lease figure")
+        sheet.add(line)
         out["ev"] = mcap - net_cash
     return out
 
@@ -349,6 +372,14 @@ def _guidance_section(sheet: _Sheet, release: dict | None):
     if not release:
         sheet.gaps.append("no earnings-release 8-K filed by the trade date was found")
         return
+    if release.get("predates_period"):
+        sheet.gaps.append(
+            f"the newest earnings release found (filed {release['filed']}) is older than the "
+            f"latest reported quarter (period ended {release['predates_period']}), so the "
+            "release for that quarter was not found and no guidance is quoted — a lookup gap "
+            "in this tool; treat guidance as unknown, not as management silence or a negative "
+            "signal")
+        return
     sheet.section("Latest earnings release (8-K Exhibit 99.1)")
     sheet.add(f"Filed {release['filed']}: {release.get('url')}")
     quoted = []
@@ -356,10 +387,15 @@ def _guidance_section(sheet: _Sheet, release: dict | None):
         quoted += ["Headline:", _clean_block(release["headline"]), ""]
     if release.get("outlook"):
         quoted += [_clean_block(release["outlook"])]
+    elif "exhibit" in release and not release["exhibit"]:
+        sheet.gaps.append("the earnings press release (Exhibit 99.1) could not be located in "
+                          "the 8-K, so its guidance was not read — a lookup gap in this tool; "
+                          "treat guidance as unknown, not as management silence or a negative signal")
     else:
-        sheet.gaps.append("no outlook section in the earnings release — many companies give "
-                          "guidance only on the earnings call (not fetched) or not at all; treat "
-                          "guidance as unknown, not as management silence or a negative signal")
+        sheet.gaps.append("the earnings release was read but no outlook or guidance heading was "
+                          "found — many companies give guidance only on the earnings call (not "
+                          "fetched) or not at all; treat guidance as unknown, not as management "
+                          "silence or a negative signal")
     if quoted:
         sheet.lines += [
             "",

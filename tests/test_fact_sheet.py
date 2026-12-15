@@ -272,3 +272,133 @@ def test_missing_vendor_debt_is_a_gap_not_silence(patched, monkeypatch):
     monkeypatch.setattr(fs.yf, "Ticker", _NoDebt)
     out = fs.build_fact_sheet("ZS", "2026-10-23")
     assert "net cash not computed: the vendor balance sheet lacks total debt" in out
+
+
+def test_balance_sheet_matches_52_week_fiscal_quarter(patched, monkeypatch):
+    # A 52/53-week filer's quarter ends on e.g. 2026-09-27 in SEC data while the
+    # vendor labels the same quarter 2026-09-30. That column is the filed quarter.
+    rows = ["Cash And Cash Equivalents", "Other Short Term Investments",
+            "Total Debt", "Ordinary Shares Number"]
+
+    class Ticker(_FakeTicker):
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.quarterly_balance_sheet = pd.DataFrame(
+                {pd.Timestamp("2026-09-30"): [7437.4e6, 0.0, 3735.4e6, 1251.4e6],
+                 pd.Timestamp("2026-06-30"): [5579.2e6, 0.0, 3734.6e6, 1251.3e6]}, index=rows)
+
+    monkeypatch.setattr(fs.yf, "Ticker", Ticker)
+    snap = dict(SNAP, latest_filing={"form": "10-Q", "filed": date(2026, 10, 30),
+                                     "period_end": date(2026, 9, 27)})
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot", lambda t, d: snap)
+    out = fs.build_fact_sheet("ZS", "2026-12-14")
+    assert "Balance sheet (period ended 2026-09-30)" in out
+    assert "net cash $3,702.0M" in out
+
+
+def test_balance_sheet_ignores_quarter_after_the_filed_one(patched, monkeypatch):
+    # The tolerance for date labels must not let in the next, unfiled quarter.
+    rows = ["Cash And Cash Equivalents", "Other Short Term Investments",
+            "Total Debt", "Ordinary Shares Number"]
+
+    class Ticker(_FakeTicker):
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.quarterly_balance_sheet = pd.DataFrame(
+                {pd.Timestamp("2026-12-31"): [9000e6, 0.0, 1000e6, 1250e6],
+                 pd.Timestamp("2026-09-30"): [7437.4e6, 0.0, 3735.4e6, 1251.4e6]}, index=rows)
+
+    monkeypatch.setattr(fs.yf, "Ticker", Ticker)
+    snap = dict(SNAP, latest_filing={"form": "10-Q", "filed": date(2026, 10, 30),
+                                     "period_end": date(2026, 9, 27)})
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot", lambda t, d: snap)
+    out = fs.build_fact_sheet("ZS", "2027-01-20")
+    assert "Balance sheet (period ended 2026-09-30)" in out
+    assert "net cash $8,000.0M" not in out
+
+
+def test_price_section_says_prices_are_adjusted(patched):
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "adjusted for splits and dividends" in out
+
+
+def test_release_that_could_not_be_located_is_not_called_missing_outlook(patched, monkeypatch):
+    release = {**SNAP["earnings_release"], "outlook": None, "headline": None, "exhibit": None}
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot",
+                        lambda t, d: {**SNAP, "earnings_release": release})
+    gaps = fs.build_fact_sheet("ZS", "2026-10-23").split("### Data gaps")[1]
+    assert "could not be located" in gaps
+    assert "no outlook or guidance heading" not in gaps
+    assert "not as management silence or a negative signal" in gaps
+
+
+def test_release_read_without_outlook_heading_says_so(patched, monkeypatch):
+    release = {**SNAP["earnings_release"], "outlook": None, "exhibit": "pr.htm"}
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot",
+                        lambda t, d: {**SNAP, "earnings_release": release})
+    gaps = fs.build_fact_sheet("ZS", "2026-10-23").split("### Data gaps")[1]
+    assert "no outlook or guidance heading" in gaps
+    assert "could not be located" not in gaps
+
+
+def test_release_older_than_latest_reported_quarter_is_a_gap_not_a_quote(patched, monkeypatch):
+    release = {"filed": date(2026, 6, 2), "url": "https://www.sec.gov/x", "exhibit": None,
+               "outlook": None, "headline": None, "predates_period": date(2026, 7, 31)}
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot",
+                        lambda t, d: {**SNAP, "earnings_release": release})
+    body, gaps = fs.build_fact_sheet("ZS", "2026-10-23").split("### Data gaps")
+    assert "filed 2026-06-02" in gaps and "period ended 2026-07-31" in gaps
+    assert "could not be located" not in gaps
+    assert "Latest earnings release" not in body
+
+
+# ── Lease obligations inside the vendor's "Total Debt" ──────────────────────
+
+_BALANCE_ROWS = ["Cash And Cash Equivalents", "Other Short Term Investments", "Total Debt",
+                 "Capital Lease Obligations", "Ordinary Shares Number"]
+
+
+def _ticker_with_balance(values):
+    class Ticker(_FakeTicker):
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.quarterly_balance_sheet = pd.DataFrame(
+                {pd.Timestamp("2026-07-31"): values}, index=_BALANCE_ROWS)
+    return Ticker
+
+
+def test_lease_obligations_are_not_reported_as_debt(patched, monkeypatch):
+    # A company with no borrowings and large warehouse leases has net cash. The
+    # vendor's "Total Debt" is all leases here (modelled on a real filer, 2026-12).
+    monkeypatch.setattr(fs.yf, "Ticker",
+                        _ticker_with_balance([374.2e6, 43.0e6, 475.4e6, 475.4e6, 40e6]))
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "− borrowings $0.0M = **net cash $417.2M** before lease obligations" in out
+    assert "Lease obligations $475.4M" in out
+    assert "including them: net debt $58.2M" in out
+    assert ("enterprise value: $9,788.8M before lease obligations "
+            "($10,264.2M including them)") in out
+
+
+def test_borrowings_and_lease_obligations_are_shown_separately(patched, monkeypatch):
+    monkeypatch.setattr(fs.yf, "Ticker",
+                        _ticker_with_balance([100e6, 0.0, 500e6, 200e6, 40e6]))
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "− borrowings $300.0M = **net debt $200.0M** before lease obligations" in out
+    assert "including them: net debt $400.0M" in out
+
+
+def test_balance_line_keeps_total_debt_wording_when_vendor_reports_no_leases(patched):
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "− total debt $1,855.8M = **net cash $1,618.3M** (vendor" in out
+    assert "lease obligations" not in out.lower()
+
+
+def test_critic_rechecks_net_cash_on_the_fact_sheet_basis():
+    # The critic recomputes net cash; it must not count leases as debt again.
+    import inspect
+
+    import tradingagents.agents.critics.report_critic as critic
+    src = inspect.getsource(critic)
+    assert "− total debt (state the sign explicitly)" not in src
+    assert "lease obligations are not borrowings" in src

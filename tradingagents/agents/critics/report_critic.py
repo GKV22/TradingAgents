@@ -79,7 +79,7 @@ Only conflicting statements of fact or arithmetic count here. Differences of jud
 
 ## 1b. Fact-Sheet and Arithmetic Recheck
 The instrument context above contains a **Fact sheet** built in code (decision price, balance sheet, SEC quarterly data, company guidance, consensus). First, check every input an agent cites — price, shares, net cash, fiscal year end, growth rates, receivable days, guidance, consensus, price targets — against the fact sheet, and flag each mismatch or each figure the fact sheet contradicts (e.g. a scenario growth rate outside company guidance without saying so). Then recompute every derived number from the raw figures — do not trust any agent's arithmetic. At minimum check:
-- Net cash / net debt = cash + short-term investments − total debt (state the sign explicitly)
+- Net cash / net debt = cash + short-term investments − borrowings, on the fact sheet's basis: where the fact sheet lists lease obligations separately, lease obligations are not borrowings and are not subtracted (state the sign explicitly)
 - Margins, growth rates, and ratios (e.g. FCF margin, SBC as % of FCF, deferred revenue / revenue)
 - Share-count changes: only compare like with like (period-end vs period-end, or weighted-average vs weighted-average)
 - Scenario prices: (multiple × revenue or earnings ± net cash) ÷ diluted shares, and any probability-weighted value

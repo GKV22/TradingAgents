@@ -16,6 +16,8 @@ from pathlib import Path
 
 from markdown_it import MarkdownIt
 
+from tradingagents.agents.utils.rating import UNKNOWN_RATING
+
 DEFAULT_REPORTS_DIR = Path.home() / ".tradingagents" / "reports"
 _EDGE_PATHS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -49,6 +51,17 @@ def _unique(path: Path) -> Path:
     return candidate
 
 
+def status_line(decision: str | None) -> str:
+    """Header status: the decision, or why there is none to show."""
+    if decision is None:
+        return ('<span class="status incomplete">Incomplete — the run stopped before the '
+                'final decision</span>')
+    if decision == UNKNOWN_RATING:
+        return ('<span class="status incomplete">Complete — no rating could be read from the '
+                'final decision; see the Portfolio Manager section</span>')
+    return f'<span class="status complete">Complete — decision: {html.escape(str(decision))}</span>'
+
+
 def save_report(
     ticker: str,
     date: str,
@@ -58,12 +71,7 @@ def save_report(
 ) -> Path:
     """Write sections (title, markdown) to a PDF (or HTML fallback) and return its path."""
     title = f"TradingAgents — {ticker} {date}"
-    complete = decision is not None
-    status = (
-        f'<span class="status complete">Complete — decision: {html.escape(str(decision))}</span>'
-        if complete
-        else '<span class="status incomplete">Incomplete — the run stopped before the final decision</span>'
-    )
+    status = status_line(decision)
     minutes, seconds = divmod(int(duration_s), 60)
     body = "\n".join(
         f"<section><h2>{html.escape(t)}</h2>\n{_md.render(c or '')}</section>" for t, c in sections

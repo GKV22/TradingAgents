@@ -20,19 +20,24 @@ RATINGS_5_TIER: tuple[str, ...] = (
 
 _RATING_SET = {r.lower() for r in RATINGS_5_TIER}
 
+# Returned when no rating can be read. Deliberately not one of the five tiers:
+# an unreadable decision must not be recorded or shown as a Hold call.
+UNKNOWN_RATING = "Unknown"
+
 # Matches "Rating: X" / "rating - X" / "Rating: **X**" — tolerates markdown
 # bold wrappers and either a colon or hyphen separator.
 _RATING_LABEL_RE = re.compile(r"rating.*?[:\-][\s*]*(\w+)", re.IGNORECASE)
 
 
-def parse_rating(text: str, default: str = "Hold") -> str:
+def parse_rating(text: str, default: str = UNKNOWN_RATING) -> str:
     """Heuristically extract a 5-tier rating from prose text.
 
     Two-pass strategy:
     1. Look for an explicit "Rating: X" label (tolerant of markdown bold).
     2. Fall back to the first 5-tier rating word found anywhere in the text.
 
-    Returns a Title-cased rating string, or ``default`` if no rating word appears.
+    Returns a Title-cased rating string, or ``default`` ("Unknown") if no
+    rating word appears.
     """
     for line in text.splitlines():
         m = _RATING_LABEL_RE.search(line)

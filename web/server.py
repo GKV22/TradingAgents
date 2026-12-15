@@ -12,11 +12,13 @@ from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
 
 from web import model_list
 from web.settings import (
@@ -32,11 +34,51 @@ _DIST = Path(__file__).parent / "frontend" / "dist"
 
 app = FastAPI(title="TradingAgents Web UI")
 
+_VITE_DEV_ORIGIN = "http://localhost:5173"
+_STATE_CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _origin_allowed(origin: str, host: str) -> bool:
+    """True when ``origin`` is this server itself (or the Vite dev server in dev mode)."""
+    if origin == _VITE_DEV_ORIGIN and os.getenv("TRADINGAGENTS_WEB_DEV") == "1":
+        return True
+    return bool(host) and urlparse(origin).netloc == host
+
+
+class RefuseCrossSiteWrites:
+    """Refuse state-changing requests that another website's page sent.
+
+    The server has no login, so any page open in the same browser could
+    otherwise approve a policy, change settings or stop a run with a plain
+    cross-site POST. Browsers put an ``Origin`` header on such requests;
+    clients that send none (curl, scripts) are not browsers and pass.
+
+    Plain ASGI rather than ``@app.middleware`` so the analysis event stream
+    passes through untouched.
+    """
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in _STATE_CHANGING_METHODS:
+            headers = Headers(scope=scope)
+            origin = headers.get("origin")
+            if origin is not None and not _origin_allowed(origin, headers.get("host", "")):
+                refusal = JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
+                await refusal(scope, receive, send)
+                return
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(RefuseCrossSiteWrites)
+
+
 # CORS for local Vite dev server — only when TRADINGAGENTS_WEB_DEV=1
 if os.getenv("TRADINGAGENTS_WEB_DEV") == "1":
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173"],
+        allow_origins=[_VITE_DEV_ORIGIN],
         allow_methods=["*"],
         allow_headers=["*"],
     )
