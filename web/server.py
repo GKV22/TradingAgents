@@ -38,6 +38,25 @@ _VITE_DEV_ORIGIN = "http://localhost:5173"
 _STATE_CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
+_LOCAL_HOST_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+_NO_FRAMING = [(b"x-frame-options", b"DENY"),
+               (b"content-security-policy", b"frame-ancestors 'none'")]
+
+
+def _host_name(netloc: str) -> str:
+    """``localhost:7860`` -> ``localhost``; ``[::1]:7860`` -> ``::1``."""
+    try:
+        return (urlparse("//" + netloc).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _allowed_host_names() -> set[str]:
+    """This machine's own names, plus any listed in TRADINGAGENTS_WEB_ALLOWED_HOSTS."""
+    extra = os.getenv("TRADINGAGENTS_WEB_ALLOWED_HOSTS", "")
+    return set(_LOCAL_HOST_NAMES) | {h.strip().lower() for h in extra.split(",") if h.strip()}
+
+
 def _origin_allowed(origin: str, host: str) -> bool:
     """True when ``origin`` is this server itself (or the Vite dev server in dev mode)."""
     if origin == _VITE_DEV_ORIGIN and os.getenv("TRADINGAGENTS_WEB_DEV") == "1":
@@ -46,12 +65,18 @@ def _origin_allowed(origin: str, host: str) -> bool:
 
 
 class RefuseCrossSiteWrites:
-    """Refuse state-changing requests that another website's page sent.
+    """Keep other websites away from this login-free local server.
 
-    The server has no login, so any page open in the same browser could
-    otherwise approve a policy, change settings or stop a run with a plain
-    cross-site POST. Browsers put an ``Origin`` header on such requests;
-    clients that send none (curl, scripts) are not browsers and pass.
+    - Every request must name this machine in its ``Host`` header. A page on
+      another site whose name has been re-pointed at 127.0.0.1 (DNS
+      rebinding) sends its own name, so it can neither read settings and
+      files nor pass the origin check below.
+    - State-changing requests that another site's page sent are refused:
+      otherwise that page could approve a policy, change settings or stop a
+      run. Browsers put an ``Origin`` header on such requests; clients that
+      send none (curl, scripts) are not browsers and pass.
+    - Responses may not be shown inside another site's frame, so a click on
+      Approve cannot be tricked out of the owner.
 
     Plain ASGI rather than ``@app.middleware`` so the analysis event stream
     passes through untouched.
@@ -61,14 +86,28 @@ class RefuseCrossSiteWrites:
         self.inner = inner
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["method"] in _STATE_CHANGING_METHODS:
-            headers = Headers(scope=scope)
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        host = headers.get("host", "")
+        if _host_name(host) not in _allowed_host_names():
+            refusal = JSONResponse({"detail": "Unknown host name refused"}, status_code=421)
+            await refusal(scope, receive, send)
+            return
+        if scope["method"] in _STATE_CHANGING_METHODS:
             origin = headers.get("origin")
-            if origin is not None and not _origin_allowed(origin, headers.get("host", "")):
+            if origin is not None and not _origin_allowed(origin, host):
                 refusal = JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
                 await refusal(scope, receive, send)
                 return
-        await self.inner(scope, receive, send)
+
+        async def send_without_framing(message):
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", []), *_NO_FRAMING]}
+            await send(message)
+
+        await self.inner(scope, receive, send_without_framing)
 
 
 app.add_middleware(RefuseCrossSiteWrites)
@@ -84,6 +123,8 @@ if os.getenv("TRADINGAGENTS_WEB_DEV") == "1":
     )
 
 _analysis_running: bool = False
+# The running analysis's own stop signal. A new run gets a new Event, so
+# starting a run can never cancel a stop that was asked of an earlier one.
 _cancel_flag: threading.Event = threading.Event()
 _executor = ThreadPoolExecutor(max_workers=1)
 
@@ -98,8 +139,10 @@ async def get_settings() -> dict:
 
 @app.post("/api/settings")
 async def post_settings(body: dict) -> dict:
-    save_settings(body, SETTINGS_PATH)
-    return body
+    # Only the settings the UI knows; anything else is dropped, not stored.
+    known = {k: v for k, v in body.items() if k in DEFAULT_WEB_SETTINGS}
+    save_settings(known, SETTINGS_PATH)
+    return known
 
 
 # ── Model lists for the Settings dropdowns ─────────────────────────────────
@@ -125,20 +168,50 @@ async def refresh_models(provider: str) -> dict:
 
 @app.post("/api/stop")
 async def stop_analysis() -> dict:
-    global _analysis_running
+    # Only signal the run. It stays "running" until its worker has actually
+    # finished (a model call in progress cannot be interrupted), so a new run
+    # cannot start while the stopped one could still save results.
     _cancel_flag.set()
-    _analysis_running = False
-    return {"status": "stopped"}
+    return {"status": "stopping" if _analysis_running else "stopped"}
 
 
 # ── Analyze endpoint (SSE) ─────────────────────────────────────────────────
 
 
+def _run_details(stamp: dict) -> str:
+    """The run stamp as a short markdown list for the saved report."""
+    models = "; ".join(f"{role}: {model}" for role, model in stamp.get("models", {}).items())
+    temperature = stamp.get("temperature")
+    lines = [
+        f"- Code version: {stamp.get('code_version', 'unknown')}",
+        f"- Models: {models or 'unknown'}",
+        "- Temperature: " + ("not set: 0 for OpenAI non-reasoning and Gemini 2 models, "
+                             "otherwise the provider's default"
+                             if temperature in (None, "") else str(temperature)),
+        f"- Approved rules given to the agents ({len(stamp.get('rules_used', []))}): "
+        + (", ".join(stamp.get("rules_used", [])) or "none"),
+    ]
+    if stamp.get("rules_dropped"):
+        lines.append("- Rules left out by the cap: " + ", ".join(stamp["rules_dropped"]))
+    if stamp.get("rules_unreadable"):
+        lines.append("- Rule files that could not be read: " + ", ".join(stamp["rules_unreadable"]))
+    return "\n".join(lines)
+
+
+def _score_due_outcomes(evaluator_module) -> None:
+    try:
+        evaluator_module.record_due_outcomes()
+    except Exception as exc:  # noqa: BLE001 — scoring old cases must never surface as a run error
+        print(f"Due outcomes not recorded: {exc}", flush=True)
+
+
 @app.post("/api/analyze")
 async def analyze(body: dict) -> StreamingResponse:
-    global _analysis_running
+    global _analysis_running, _cancel_flag
     if _analysis_running:
-        raise HTTPException(status_code=409, detail="Analysis already running")
+        detail = ("The stopped run is still finishing its current step; try again shortly"
+                  if _cancel_flag.is_set() else "Analysis already running")
+        raise HTTPException(status_code=409, detail=detail)
 
     ticker: str = body.get("ticker", "").strip().upper()
     date: str = body.get("date", "")
@@ -168,8 +241,11 @@ async def analyze(body: dict) -> StreamingResponse:
     analysts: list[str] = web_config.get("analysts", DEFAULT_WEB_SETTINGS["analysts"])
 
     _analysis_running = True
-    _cancel_flag.clear()
+    cancel = _cancel_flag = threading.Event()
     loop = asyncio.get_running_loop()
+    expected_titles = [
+        _SECTION_TITLES[_ANALYST_SECTION[a]] for a in analysts if a in _ANALYST_SECTION
+    ] + [_SECTION_TITLES[k] for k in _FIXED_SECTIONS]
     queue: asyncio.Queue[dict | None] = asyncio.Queue()
 
     def _run() -> None:
@@ -182,8 +258,11 @@ async def analyze(body: dict) -> StreamingResponse:
         decision = None
         run_start = time.time()
         saved = False
+        # Appended after the run's own sections: what the agents were given
+        # (the fact sheet) and what produced the report (code, models, rules).
+        appendix: dict[str, str] = {}
 
-        def _save_report(final_decision: str | None) -> None:
+        def _save_report(final_decision: str | None, problem: str | None = None) -> None:
             """Save the PDF once per run so a page refresh never loses the report."""
             nonlocal saved
             if saved or not report_sections:
@@ -193,8 +272,10 @@ async def analyze(body: dict) -> StreamingResponse:
                 from web.report_writer import save_report
 
                 path = save_report(
-                    ticker, date, list(report_sections.values()), final_decision,
-                    time.time() - run_start,
+                    ticker, date, list(report_sections.values()) + list(appendix.items()),
+                    final_decision,
+                    time.time() - run_start, expected=expected_titles, problem=problem,
+                    stopped=cancel.is_set(),
                 )
                 print(f"Report saved: {path}", flush=True)
                 loop.call_soon_threadsafe(queue.put_nowait, {"type": "report_saved", "path": str(path)})
@@ -209,21 +290,21 @@ async def analyze(body: dict) -> StreamingResponse:
                 debug=False,
                 callbacks=[stats],
             )
-            # Score earlier same-ticker decisions, then build the same initial
-            # state as the CLI/propagate paths: resolved identity, memory-log
-            # context and sector-scoped approved policies.
-            try:
-                graph._resolve_pending_entries(ticker)
-            except Exception as exc:  # best-effort; never block the run
-                print(f"Pending memory entries not resolved: {exc}", flush=True)
-            init_state = graph.build_initial_state(ticker, date)
+            # Start the run exactly as the CLI/propagate paths do: score earlier
+            # same-ticker decisions, then build the initial state (identity,
+            # memory-log context, sector-scoped rules, fact sheet).
+            init_state = graph.prepare_run(ticker, date)
+            stamp = graph.run_stamp()
+            if init_state.get("fact_sheet"):
+                appendix["Fact Sheet"] = init_state["fact_sheet"]
+            appendix["Run details"] = _run_details(stamp)
             args = graph.propagator.get_graph_args(callbacks=[stats])
 
             start = time.time()
             trace: list[dict] = []
 
             for chunk in graph.graph.stream(init_state, **args):
-                if _cancel_flag.is_set():
+                if cancel.is_set():
                     break
                 events = _translate_chunk(chunk, analysts, stats, start)
                 for ev in events:
@@ -232,7 +313,7 @@ async def analyze(body: dict) -> StreamingResponse:
                     loop.call_soon_threadsafe(queue.put_nowait, ev)
                 trace.append(chunk)
 
-            if trace and not _cancel_flag.is_set():
+            if trace and not cancel.is_set():
                 # Each chunk is a per-node delta — scan all to find key fields.
                 final_trade_decision = ""
                 analyst_review_text = ""
@@ -242,37 +323,51 @@ async def analyze(body: dict) -> StreamingResponse:
                     if chunk.get("analyst_review"):
                         analyst_review_text = chunk["analyst_review"]
 
-                decision = graph.process_signal(final_trade_decision)
-                if final_trade_decision:
-                    graph.memory_log.store_decision(
-                        ticker=ticker,
-                        trade_date=date,
-                        final_trade_decision=final_trade_decision,
-                    )
+                rating = graph.process_signal(final_trade_decision)
+                from tradingagents.agents.utils.rating import is_do_not_trade
 
-                # Post-analysis evaluation: parse critic YAML → log + policy candidates.
-                if analyst_review_text:
+                # The report header and the page show the flag beside the rating.
+                decision = (f"{rating} — DO NOT TRADE" if is_do_not_trade(final_trade_decision)
+                            else rating)
+                # Finish exactly as the CLI/propagate paths do: state log and
+                # the decision stored for a later lesson. Chunks are full states.
+                try:
+                    graph.record_run(ticker, date, {**init_state, **trace[-1]})
+                except Exception as exc:  # never let logging break the report
+                    print(f"Run not recorded: {exc}", flush=True)
+
+                # Case file (with the pipeline's rating) and, when the critic
+                # produced a review, the evaluation log and candidate rules.
+                if final_trade_decision:
                     run_id = f"{ticker}-{date}-{int(time.time())}"
                     try:
-                        from web.evaluator import evaluate_run
+                        from web import evaluator
 
-                        record = evaluate_run(
-                            run_id, ticker, date, analyst_review_text, final_trade_decision
+                        record = evaluator.evaluate_run(
+                            run_id, ticker, date, analyst_review_text, final_trade_decision,
+                            rating=rating, run=stamp,
                         )
-                        loop.call_soon_threadsafe(queue.put_nowait, {
-                            "type": "evaluation",
-                            "verdict": record.get("overall_verdict"),
-                            "new_rules": sum(1 for e in record["errors"] if e.get("reusable_rule")),
-                        })
-                    except Exception:
-                        pass  # never let evaluation failure break the SSE stream
+                        if analyst_review_text:
+                            loop.call_soon_threadsafe(queue.put_nowait, {
+                                "type": "evaluation",
+                                "verdict": record.get("overall_verdict"),
+                                "new_rules": record.get("candidates_written", 0),
+                            })
+                    except Exception as exc:  # never let evaluation failure break the stream
+                        print(f"Run evaluation not recorded: {exc}", flush=True)
 
                 _save_report(decision)
                 loop.call_soon_threadsafe(
                     queue.put_nowait, {"type": "complete", "decision": decision}
                 )
+                # Scoring earlier cases fetches prices: only once this run's
+                # report is safely saved, and off the run's own thread.
+                from web import evaluator as _ev
+
+                threading.Thread(target=_score_due_outcomes, args=(_ev,), daemon=True).start()
         except Exception as exc:
-            _save_report(None)  # before the error event, so the page can show where it went
+            # before the error event, so the page can show where it went
+            _save_report(decision, problem=f"{type(exc).__name__}: {exc}")
             loop.call_soon_threadsafe(queue.put_nowait, {"type": "error", "message": str(exc)})
         finally:
             _save_report(decision)  # partial report if the run failed or was stopped
@@ -311,6 +406,19 @@ _ANALYST_REPORT_KEYS = {
     "news": "news_report",
     "fundamentals": "fundamentals_report",
 }
+_ANALYST_SECTION = {
+    "market": "market_report",
+    "social": "sentiment_report",
+    "news": "news_report",
+    "fundamentals": "fundamentals_report",
+}
+# Sections every run produces after the analysts.
+_FIXED_SECTIONS = (
+    "bull_report", "bear_report", "investment_plan", "trader_investment_plan",
+    "aggressive_report", "conservative_report", "neutral_report",
+    "final_trade_decision", "analyst_review",
+)
+
 _SECTION_TITLES = {
     "market_report": "Market Analysis",
     "sentiment_report": "Social Sentiment",
@@ -592,7 +700,13 @@ if _DIST.exists():
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str) -> FileResponse:
-        file = _DIST / full_path
-        if file.exists() and file.is_file():
+        # Only files inside the built front end; any other path (absolute,
+        # "..", encoded separators) gets the page itself.
+        dist = _DIST.resolve()
+        try:
+            file = (dist / full_path).resolve()
+        except (OSError, ValueError):
+            file = dist
+        if file.is_relative_to(dist) and file.is_file():
             return FileResponse(str(file))
-        return FileResponse(str(_DIST / "index.html"))
+        return FileResponse(str(dist / "index.html"))

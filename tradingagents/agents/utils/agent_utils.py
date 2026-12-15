@@ -1,4 +1,3 @@
-import functools
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -76,8 +75,32 @@ def _clean_identity_value(value: Any) -> str | None:
     return cleaned
 
 
-@functools.lru_cache(maxsize=256)
+_IDENTITY_CACHE: dict[str, dict] = {}
+_IDENTITY_CACHE_MAX = 256
+
+
 def resolve_instrument_identity(ticker: str) -> dict:
+    """Identity for ``ticker``, cached per process; a failed lookup is not cached.
+
+    A lookup that fails or finds nothing returns ``{}`` and is tried again on
+    the next call, so a brief rate limit does not leave the ticker without
+    identity (and without sector-scoped rules) until the server restarts.
+    """
+    hit = _IDENTITY_CACHE.get(ticker)
+    if hit is not None:
+        return dict(hit)
+    identity = _lookup_instrument_identity(ticker)
+    if identity:
+        if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
+            _IDENTITY_CACHE.pop(next(iter(_IDENTITY_CACHE)))
+        _IDENTITY_CACHE[ticker] = dict(identity)
+    return identity
+
+
+resolve_instrument_identity.cache_clear = _IDENTITY_CACHE.clear  # type: ignore[attr-defined]
+
+
+def _lookup_instrument_identity(ticker: str) -> dict:
     """Resolve deterministic identity metadata (company name, sector, …) for a ticker.
 
     This exists to stop the pipeline from hallucinating a *different* company
@@ -88,8 +111,7 @@ def resolve_instrument_identity(ticker: str) -> dict:
 
     Best-effort by design: if yfinance is unavailable, rate-limited, or doesn't
     recognise the ticker, we return ``{}`` and the caller falls back to
-    ticker-only context rather than failing before analysis starts. Cached so
-    the lookup happens at most once per ticker per process.
+    ticker-only context rather than failing before analysis starts.
 
     The symbol is normalized first (e.g. ``XAUUSD`` -> ``GC=F``) so identity
     resolves for the same instrument the price path actually fetches (#983).
@@ -262,7 +284,12 @@ def create_msg_delete():
         messages = state["messages"]
         removal_operations = [RemoveMessage(id=m.id) for m in messages]
 
-        instrument_context = get_instrument_context_from_state(state)
+        # Only the instrument itself: the fact sheet and rules are already in
+        # every analyst's system prompt, so repeating them here doubles them.
+        instrument_context = state.get("instrument_context")
+        if not (isinstance(instrument_context, str) and instrument_context.strip()):
+            instrument_context = build_instrument_context(
+                str(state["company_of_interest"]), state.get("asset_type", "stock"))
         trade_date = state.get("trade_date", "the requested date")
         placeholder = HumanMessage(
             content=(

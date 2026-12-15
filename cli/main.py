@@ -1115,10 +1115,11 @@ def run_analysis(checkpoint: bool | None = None):
         update_display(layout, spinner_text, stats_handler=stats_handler, start_time=start_time)
 
         # Initialize state and get graph args with callbacks.
-        # The CLI builds state directly rather than going through propagate(),
-        # so use the shared builder: resolved identity (#814), memory-log
-        # context and sector-scoped policies.
-        init_agent_state = graph.build_initial_state(
+        # The CLI streams the graph itself rather than going through
+        # propagate(), so start the run the same way: score earlier decisions,
+        # then the shared state (identity #814, memory-log context,
+        # sector-scoped rules, fact sheet).
+        init_agent_state = graph.prepare_run(
             selections["ticker"],
             selections["analysis_date"],
             selections["asset_type"],
@@ -1236,6 +1237,13 @@ def run_analysis(checkpoint: bool | None = None):
         final_state = {}
         for chunk in trace:
             final_state.update(chunk)
+
+        # Finish the run the same way as every other path: state log and the
+        # decision stored for a lesson once its outcome is known.
+        try:
+            graph.record_run(selections["ticker"], selections["analysis_date"], final_state)
+        except Exception as exc:  # noqa: BLE001 — never lose the report over logging
+            message_buffer.add_message("System", f"Run not recorded: {exc}")
 
         # Update all agent statuses to completed
         for agent in message_buffer.agent_status:

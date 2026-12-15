@@ -41,6 +41,10 @@ class GoogleClient(BaseLLMClient):
         ):
             if key in self.kwargs:
                 llm_kwargs[key] = self.kwargs[key]
+        # Unset temperature: 0 on Gemini 2.x, so the same inputs give the same
+        # analysis. Gemini 3 is tuned for its default (1.0) and can loop below it.
+        if "temperature" not in self.kwargs and self.model.lower().startswith("gemini-2"):
+            llm_kwargs["temperature"] = 0.0
 
         # Unified api_key maps to provider-specific google_api_key
         google_api_key = self.kwargs.get("api_key") or self.kwargs.get("google_api_key")

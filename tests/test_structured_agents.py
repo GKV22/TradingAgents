@@ -166,7 +166,8 @@ def test_invoke_structured_falls_back_when_result_is_none():
     out = invoke_structured_or_freetext(
         structured, plain, "prompt", render=lambda r: r.rating, agent_name="t"
     )
-    assert out == "FREETEXT"
+    # The fallback answer is kept, under a note saying it skipped the schema.
+    assert out.endswith("FREETEXT") and "free-text fallback" in out
     plain.invoke.assert_called_once()
 
 
@@ -405,4 +406,5 @@ class TestSentimentAnalystAgent:
         llm = MagicMock()
         llm.with_structured_output.return_value = structured
         llm.invoke.return_value = MagicMock(content=plain)
-        assert create_sentiment_analyst(llm)(_make_sentiment_state())["sentiment_report"] == plain
+        report = create_sentiment_analyst(llm)(_make_sentiment_state())["sentiment_report"]
+        assert report.endswith(plain) and "free-text fallback" in report

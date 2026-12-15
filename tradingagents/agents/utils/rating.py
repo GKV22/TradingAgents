@@ -26,28 +26,33 @@ UNKNOWN_RATING = "Unknown"
 
 # Matches "Rating: X" / "rating - X" / "Rating: **X**" — tolerates markdown
 # bold wrappers and either a colon or hyphen separator.
-_RATING_LABEL_RE = re.compile(r"rating.*?[:\-][\s*]*(\w+)", re.IGNORECASE)
+_RATING_LABEL_RE = re.compile(r"\brating\b.*?[:\-][\s*]*(\w+)", re.IGNORECASE)
 
 
 def parse_rating(text: str, default: str = UNKNOWN_RATING) -> str:
     """Heuristically extract a 5-tier rating from prose text.
 
-    Two-pass strategy:
-    1. Look for an explicit "Rating: X" label (tolerant of markdown bold).
-    2. Fall back to the first 5-tier rating word found anywhere in the text.
-
-    Returns a Title-cased rating string, or ``default`` ("Unknown") if no
-    rating word appears.
+    Only an explicit "Rating: X" label counts (tolerant of markdown bold).
+    A rating word elsewhere in prose ("investors who hold", "will buy back
+    shares") is not a rating, so text without the label gives ``default``
+    ("Unknown") rather than a guess.
     """
     for line in text.splitlines():
         m = _RATING_LABEL_RE.search(line)
         if m and m.group(1).lower() in _RATING_SET:
             return m.group(1).capitalize()
 
-    for line in text.splitlines():
-        for word in line.lower().split():
-            clean = word.strip("*:.,")
-            if clean in _RATING_SET:
-                return clean.capitalize()
-
     return default
+
+
+# Exactly the line render_pm_decision writes, with a reason that is not a "no".
+_DO_NOT_TRADE_RE = re.compile(r"^\*\*DO NOT TRADE\*\*:(?!\s*(?:no|not|none|n/a|false)\b)",
+                              re.MULTILINE | re.IGNORECASE)
+
+
+def is_do_not_trade(text: str) -> bool:
+    """True when the decision carries the "**DO NOT TRADE**:" line the PM renderer
+    writes beside the rating, before the Executive Summary. Prose elsewhere that
+    mentions not trading is not the flag."""
+    head = (text or "").split("**Executive Summary**", 1)[0]
+    return bool(_DO_NOT_TRADE_RE.search(head))

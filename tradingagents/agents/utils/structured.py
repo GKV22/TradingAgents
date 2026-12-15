@@ -84,6 +84,12 @@ def invoke_structured_or_freetext(
                 "%s: structured-output invocation failed (%s); retrying once as free text",
                 agent_name, exc,
             )
+            # Say so in the text itself: a reader (and the next agent) must
+            # know this answer skipped the schema and its call was read from prose.
+            note = (f"> **Note:** {agent_name} answered by free-text fallback because the "
+                    f"structured call failed ({type(exc).__name__}: {exc}). Its call and "
+                    "figures were read from its text.\n\n")
+            return note + plain_llm.invoke(prompt).content
 
     response = plain_llm.invoke(prompt)
     return response.content

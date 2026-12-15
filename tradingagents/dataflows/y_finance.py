@@ -9,6 +9,7 @@ from .stockstats_utils import (
     StockstatsUtils,
     _assert_ohlcv_not_stale,
     filter_financials_by_date,
+    history_too_short,
     load_ohlcv,
     yf_retry,
 )
@@ -230,12 +231,12 @@ def _get_stock_stats_bulk(
 
     # Create a dictionary mapping date strings to indicator values
     result_dict = {}
-    for _, row in df.iterrows():
+    for sessions, (_, row) in enumerate(df.iterrows(), start=1):
         date_str = row["Date"]
         indicator_value = row[indicator]
 
-        # Handle NaN/None values
-        if pd.isna(indicator_value):
+        # Handle NaN/None values, and averages longer than the history so far
+        if pd.isna(indicator_value) or history_too_short(indicator, sessions):
             result_dict[date_str] = "N/A"
         else:
             result_dict[date_str] = str(indicator_value)

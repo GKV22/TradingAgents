@@ -62,8 +62,8 @@ Write a very detailed and nuanced report of the trends you observe. Provide spec
                     "system",
                     "You are a helpful AI assistant, collaborating with other assistants."
                     " Use the provided tools to progress towards answering the question."
-                    " If you are unable to fully answer, that's OK; another assistant with different tools"
-                    " will help where you left off. Execute what you can to make progress."
+                    " Other analysts cover other areas, so complete your own section in full."
+                    " If a tool fails or data is missing, say so plainly rather than estimating."
                     " Do not give a buy, hold or sell recommendation; the rating is decided later,"
                     " after the debate, by the Portfolio Manager."
                     " You have access to the following tools: {tool_names}."

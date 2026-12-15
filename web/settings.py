@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -79,10 +80,16 @@ def load_settings(path: Path = _SETTINGS_PATH) -> dict[str, Any]:
 
 
 def save_settings(settings: dict[str, Any], path: Path = _SETTINGS_PATH) -> None:
-    """Persist web settings to disk, creating parent directories as needed."""
+    """Persist web settings to disk, creating parent directories as needed.
+
+    Written to a temporary file and then swapped in, so a crash mid-write
+    cannot leave a half-written file that every later load fails on.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2)
+    os.replace(tmp, path)
 
 
 def build_run_config(web_config: dict[str, Any]) -> dict[str, Any]:

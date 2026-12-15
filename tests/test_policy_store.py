@@ -110,13 +110,51 @@ class TestSlotAllocation:
         out = ps.load_approved_policies()
         assert out.count("Trace") == 1
 
-    def test_scoped_rules_take_priority(self, policies_dir):
+    def test_scoped_rules_take_priority_over_universal_of_the_same_rank(self, policies_dir):
         for i in range(6):
-            _write(policies_dir, f"U{i}", severity="critical", category=f"c{i}")
-        _write(policies_dir, "BANKRULE", scope=["banks"], severity="minor")
+            _write(policies_dir, f"U{i}", severity="major", category=f"c{i}")
+        _write(policies_dir, "BANKRULE", scope=["banks"], severity="major")
         out = ps.load_approved_policies(applies_to=["banks"], max_policies=3)
         assert "BANKRULE" in out
         assert out.index("BANKRULE") < out.index("U")
+
+    def test_critical_universal_rule_is_not_pushed_out_by_scoped_rules(self, policies_dir):
+        _write(policies_dir, "UCRIT", severity="critical", category="c0")
+        for i in range(3):
+            _write(policies_dir, f"BANK{i}", scope=["banks"], severity="major", category=f"b{i}")
+        sel = ps.select_approved_policies(applies_to=["banks"], max_policies=3)
+        assert "UCRIT" in sel.used
+        assert len(sel.used) == 3 and len(sel.dropped) == 1
+
+    def test_severity_is_matched_whatever_its_case(self, policies_dir):
+        _write(policies_dir, "LOUD", severity="Critical", category="c0")
+        for i in range(3):
+            _write(policies_dir, f"M{i}", severity="major", category=f"m{i}")
+        assert "LOUD" in ps.select_approved_policies(max_policies=1).used
+
+    def test_scope_written_as_a_single_tag_still_applies(self, policies_dir):
+        (policies_dir / "ONE.yaml").write_text(yaml.safe_dump({
+            "policy_id": "ONE", "applies_to": "banks", "category": "c", "severity": "major",
+            "rule": "Bank rule.", "status": "approved"}), encoding="utf-8")
+        assert "ONE" in ps.select_approved_policies(applies_to=["banks"]).used
+        assert "ONE" not in ps.select_approved_policies(applies_to=["software"]).used
+
+    def test_unreadable_rule_file_is_reported_not_silently_skipped(self, policies_dir, caplog):
+        _write(policies_dir, "GOOD")
+        (policies_dir / "BROKEN.yaml").write_text("rule: [unclosed", encoding="utf-8")
+        sel = ps.select_approved_policies()
+        assert sel.used == ["GOOD"]
+        assert sel.unreadable == ["BROKEN.yaml"]
+        assert "BROKEN.yaml" in caplog.text
+
+    def test_rules_left_out_by_the_cap_are_named(self, policies_dir, caplog):
+        for i in range(5):
+            _write(policies_dir, f"P{i}", category=f"cat{i}", severity="major")
+        sel = ps.select_approved_policies(max_policies=3)
+        assert len(sel.used) == 3
+        assert sorted(sel.used + sel.dropped) == [f"P{i}" for i in range(5)]
+        assert all(d in caplog.text for d in sel.dropped)
+        assert all(u in sel.text for u in sel.used) and not any(d in sel.text for d in sel.dropped)
 
     def test_respects_max(self, policies_dir):
         for i in range(20):

@@ -32,7 +32,7 @@ def create_trader(llm):
                 "content": (
                     "You are a trading agent analyzing market data to make investment decisions. "
                     "Based on your analysis, provide a specific recommendation to buy, sell, or hold. "
-                    "Anchor your reasoning in the analysts' reports and the research plan. "
+                    "Anchor your reasoning in the research plan and the fact sheet. "
                     + NO_EXTERNAL_TOOLS
                     + get_language_instruction()
                 ),

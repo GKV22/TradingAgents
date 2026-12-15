@@ -32,16 +32,38 @@ from stockstats import wrap
 
 from . import sec_edgar
 from .market_data_validator import _verified_rows
-from .stockstats_utils import yf_retry
+from .stockstats_utils import history_too_short, yf_retry
 from .symbol_utils import normalize_symbol
 from .y_finance import _LIVE_WINDOW_DAYS, _earnings_calendar_section
 
 logger = logging.getLogger(__name__)
 
 _FILING_LAG = timedelta(days=45)
-# The vendor labels a quarter by calendar month end; a 52/53-week fiscal quarter
-# ends a few days earlier in SEC data (e.g. 27 Sep vs 30 Sep). Same quarter.
-_PERIOD_LABEL_TOLERANCE = timedelta(days=7)
+# The vendor labels a quarter by calendar month end; the SEC period can end days
+# or weeks earlier (52/53-week years: 27 Sep vs 30 Sep; PEP's 36-week Q3: 6 Sep vs
+# 30 Sep). Within a month it is the same quarter: quarters are three months apart.
+_PERIOD_LABEL_TOLERANCE = timedelta(days=31)
+
+
+def _funded_by_liabilities(sic, industry: str) -> bool:
+    """Banks, lenders, broker-dealers and insurers: deposits, customer funds or
+    policy reserves finance the balance sheet, so "net cash" and enterprise
+    value do not describe them.
+
+    The SEC industry code decides (6000-6399); the vendor's industry only when
+    there is none, because the vendor files payment networks such as Visa
+    under "Credit Services" beside card lenders.
+    """
+    try:
+        return 6000 <= int(sic) < 6400
+    except (TypeError, ValueError):
+        return industry.startswith(("Banks", "Insurance"))
+# Balance-sheet share count vs the shares behind the quoted price: outside this
+# band they count different things (share classes, ADRs, a later split).
+_SHARE_RATIO_BAND = (2 / 3, 1.5)
+# SEC revenue more than this far from the vendor's for the same quarter is
+# probably a narrow tag, not total revenue.
+_REVENUE_MISMATCH = 0.25
 _ACTIONS = {"main": "maintains", "init": "initiates", "up": "upgrades to",
             "down": "downgrades to", "reit": "reiterates"}
 _MONTHS = ("January February March April May June July August September "
@@ -141,6 +163,8 @@ def _technicals(sheet: _Sheet, df: pd.DataFrame, price: float):
     stock = wrap(df.copy())
     parts = []
     for column, label in _TECHNICALS:
+        if history_too_short(column, len(df)):
+            continue  # stockstats would average a shorter history under this label
         try:
             value = _num(stock[column].iloc[-1])
         except Exception:  # noqa: BLE001 — one bad indicator shouldn't drop the rest
@@ -158,33 +182,84 @@ def _technicals(sheet: _Sheet, df: pd.DataFrame, price: float):
 
 
 def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date | None,
-                     price: float | None) -> dict:
+                     price: float | None, sic=None) -> dict:
     bs = yf_retry(lambda: ticker_obj.quarterly_balance_sheet)
     inc = yf_retry(lambda: ticker_obj.quarterly_income_stmt)
     if bs is None or bs.empty:
-        raise ValueError("no quarterly balance sheet")
+        sheet.gaps.append("no quarterly balance sheet from the price vendor (funds and trusts "
+                          "have none): net cash, share count and market cap not computed")
+        return {}
+    info = yf_retry(lambda: ticker_obj.info) or {}
+    if not info.get("financialCurrency"):
+        # A partial vendor summary: never assume dollars (TSM's TWD figures
+        # were once printed as dollars this way).
+        sheet.gaps.append("the price vendor did not state the balance sheet's currency, so net "
+                          "cash, share count, market cap and enterprise value are not computed")
+        return {}
+    currency = str(info["financialCurrency"]).upper()
+    if currency != "USD":
+        sheet.gaps.append(f"the vendor balance sheet is reported in {currency}, not US dollars, so "
+                          "net cash, share count, market cap and enterprise value are not computed "
+                          "(this tool does not convert currencies; ADR share counts also differ "
+                          "from the ordinary shares reported)")
+        return {}
     cutoff = filed_period + _PERIOD_LABEL_TOLERANCE if filed_period else as_of - _FILING_LAG
     cols = [c for c in bs.columns if pd.Timestamp(c).date() <= cutoff]
     if not cols:
         raise ValueError("no balance sheet period public by the trade date")
     col = max(cols)
+    period = pd.Timestamp(col).date()
+    stale = bool(filed_period and filed_period - period > _PERIOD_LABEL_TOLERANCE)
     cash = _row(bs, ("Cash And Cash Equivalents",), col)
-    sti = _row(bs, ("Other Short Term Investments",), col) or 0.0
+    sti = _row(bs, ("Other Short Term Investments",), col)
     debt = _row(bs, ("Total Debt",), col)
     # The vendor's "Total Debt" includes lease obligations, which are not borrowings.
     leases = _row(bs, ("Capital Lease Obligations",), col) or 0.0
-    shares_issued = _row(bs, ("Ordinary Shares Number", "Share Issued"), col)
+    if debt is not None and leases > debt * 1.001:
+        sheet.gaps.append(f"the vendor's lease obligations ({_m(leases)}) exceed its total debt "
+                          f"({_m(debt)}), so they are not inside it; net cash uses total debt "
+                          "with no lease split")
+        leases = 0.0
+    # "Share Issued" includes treasury shares, so it is not a fallback.
+    shares_issued = _row(bs, ("Ordinary Shares Number",), col)
     diluted = _row(inc, ("Diluted Average Shares",), col) if inc is not None and col in inc.columns else None
+    implied = _num(info.get("impliedSharesOutstanding")) or _num(info.get("sharesOutstanding"))
+    if shares_issued and not implied:
+        sheet.gaps.append("the balance-sheet share count could not be checked against the shares "
+                          "behind the quoted price (the vendor gave none), so share count, market "
+                          "cap and enterprise value are not computed")
+        shares_issued = diluted = None
+    elif shares_issued and implied and not (
+            _SHARE_RATIO_BAND[0] <= shares_issued / implied <= _SHARE_RATIO_BAND[1]):
+        sheet.gaps.append(f"the vendor balance-sheet share count ({shares_issued / 1e6:,.1f}M) does "
+                          f"not match the {implied / 1e6:,.1f}M shares behind the quoted price "
+                          "(dual share classes, ADRs or a split since that period), so share "
+                          "count, market cap and enterprise value are not computed")
+        shares_issued = diluted = None
 
-    sheet.section(f"Balance sheet (period ended {pd.Timestamp(col):%Y-%m-%d})")
+    sheet.section(f"Balance sheet (period ended {period:%Y-%m-%d}"
+                  + (", older than the latest SEC filing)" if stale else ")"))
+    if stale:
+        sheet.gaps.append(f"the vendor balance sheet lags the latest SEC filing (vendor period "
+                          f"{period}, filed period {filed_period}): net cash, share count, market "
+                          "cap and enterprise value are from the older period")
     net_cash = None
-    if cash is None or debt is None:
+    # JPM once showed "net cash $334B": not a meaningful figure for a bank.
+    industry = str(info.get("industry") or "")
+    deposit_funded = _funded_by_liabilities(sic, industry)
+    if deposit_funded:
+        sheet.gaps.append("net cash and enterprise value not computed: not meaningful for a "
+                          "bank, lender, broker-dealer or insurer, whose deposits, customer funds "
+                          "or policy reserves finance its balance sheet")
+    elif cash is None or debt is None:
         sheet.gaps.append("net cash not computed: the vendor balance sheet lacks "
                           + ("cash" if cash is None else "total debt"))
     else:
         borrowings = max(debt - leases, 0.0)
-        net_cash = cash + sti - borrowings
-        line = (f"Cash {_m(cash)} + short-term investments {_m(sti)} − "
+        net_cash = cash + (sti or 0.0) - borrowings
+        sti_text = (f"short-term investments {_m(sti)}" if sti is not None else
+                    "short-term investments not reported by the vendor (left out)")
+        line = (f"Cash {_m(cash)} + {sti_text} − "
                 f"{'borrowings' if leases else 'total debt'} {_m(borrowings)} "
                 f"= **{_net(net_cash)}**")
         if leases:
@@ -195,9 +270,13 @@ def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date 
     if shares_issued:
         sheet.add(f"Shares outstanding: {shares_issued / 1e6:,.1f}M"
                   + (f"; diluted weighted-average (quarter): {diluted / 1e6:,.1f}M" if diluted else ""))
-    out = {"net_cash": net_cash, "shares": shares_issued,
-           "balance_period": pd.Timestamp(col).date()}
-    if price and shares_issued and net_cash is not None:
+    out = {"net_cash": net_cash, "shares": shares_issued, "balance_period": period}
+    if inc is not None and "Total Revenue" in inc.index:
+        out["vendor_revenue"] = {pd.Timestamp(c).date(): v for c in inc.columns
+                                 if (v := _num(inc.at["Total Revenue", c])) is not None}
+    if price and shares_issued and deposit_funded:
+        sheet.add(f"Market cap at decision price: {_m(price * shares_issued)}")
+    elif price and shares_issued and net_cash is not None:
         mcap = price * shares_issued
         line = f"Market cap at decision price: {_m(mcap)}; enterprise value: {_m(mcap - net_cash)}"
         if leases:
@@ -209,8 +288,25 @@ def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date 
     return out
 
 
+def _revenue_disagrees(sheet: _Sheet, quarters: list[dict], vendor: dict[date, float]) -> bool:
+    """True (with a gap line) when SEC revenue for the latest quarter is far from the vendor's."""
+    if not quarters or not vendor:
+        return False
+    q = quarters[-1]
+    match = _near(vendor, q["end"], tolerance=_PERIOD_LABEL_TOLERANCE.days)
+    if not match or abs(q["revenue"] / match - 1) <= _REVENUE_MISMATCH:
+        return False
+    sheet.gaps.append(f"SEC XBRL revenue for the quarter ended {q['end']} ({_m(q['revenue'])}) is "
+                      f"more than {_REVENUE_MISMATCH:.0%} away from the vendor's {_m(match)}: the "
+                      "company probably tags only part of revenue (common for insurers, REITs "
+                      "and holding companies), so quarterly revenue, billings and EV / revenue "
+                      "are not shown")
+    return True
+
+
 def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
-                 shares: float | None = None, balance_period: date | None = None):
+                 shares: float | None = None, balance_period: date | None = None,
+                 vendor_revenue: dict[date, float] | None = None):
     fye = _fye_label(snap.get("fiscal_year_end"))
     lf = snap.get("latest_filing")
     sheet.section("SEC filings (point-in-time; source: SEC EDGAR XBRL)")
@@ -221,6 +317,8 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
                   f"ended {lf['period_end']}, filed {lf['filed']}")
 
     all_quarters = snap.get("quarters") or []
+    if _revenue_disagrees(sheet, all_quarters, vendor_revenue or {}):
+        all_quarters = []
     quarters = all_quarters[-5:]
     if quarters and (as_of - quarters[-1]["end"]).days > 200:
         sheet.add(f"Quarterly revenue in XBRL is stale (latest {quarters[-1]['end']}); not shown")
@@ -234,7 +332,7 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
         for q in quarters:
             prior = next((p for p in all_quarters
                           if abs((q["end"] - p["end"]).days - 365) <= 7), None)
-            yoy = q["revenue"] / prior["revenue"] - 1 if prior else None
+            yoy = q["revenue"] / prior["revenue"] - 1 if prior and prior["revenue"] else None
             row = f"| {q['end']} | {_m(q['revenue'])} | {_pct(yoy)} |"
             if has_ar:
                 dso = f"{q['dso']:.0f}" if q.get("dso") else "n/a"
@@ -244,7 +342,13 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
             sheet.add("Receivable days = receivables ÷ (quarter revenue ÷ days in quarter). "
                       "Compare a quarter with the same quarter a year earlier; fiscal Q4 "
                       "billing is often seasonal.")
-        ttm = sum(q["revenue"] for q in quarters[-4:]) if len(quarters) >= 4 else None
+        last4 = quarters[-4:]
+        ttm = None
+        if len(last4) == 4 and (last4[-1]["end"] - last4[0]["start"]).days <= 380:
+            ttm = sum(q["revenue"] for q in last4)
+        elif len(last4) == 4:
+            sheet.gaps.append("TTM revenue not computed: the four latest quarters in SEC XBRL are "
+                              "not consecutive (a quarter is missing)")
         if ttm:
             sheet.add(f"TTM revenue: {_m(ttm)}" + (f"; EV / TTM revenue: {ev / ttm:.1f}x" if ev else ""))
 
@@ -259,7 +363,17 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
     _billings_table(sheet, all_quarters, snap.get("deferred_revenue") or {})
 
     eps = snap.get("ttm_eps")
-    if eps:
+    if not eps:
+        sheet.gaps.append("trailing-12-month GAAP EPS not computed: SEC XBRL lacks net income or a "
+                          "diluted share count for four consecutive quarters")
+    elif eps["diluted_shares"] < 1e6:
+        sheet.gaps.append(f"trailing-12-month GAAP EPS not shown: the diluted share count tagged in "
+                          f"SEC XBRL ({eps['diluted_shares']:,.1f}) is implausible, probably a unit "
+                          "error in the filing")
+    elif (as_of - eps["end"]).days > 200:
+        sheet.gaps.append(f"trailing-12-month GAAP EPS not shown: the latest SEC net income found "
+                          f"is for the period ended {eps['end']}, too old to use")
+    else:
         sign = "-" if eps["eps"] < 0 else ""
         sheet.add(f"Trailing-12-month GAAP diluted EPS (to {eps['end']}): {sign}${abs(eps['eps']):.2f} "
                   f"(TTM GAAP net income {_m(eps['net_income'])} ÷ "
@@ -371,6 +485,14 @@ def _billings_table(sheet: _Sheet, quarters: list[dict], deferred: dict[date, fl
 def _guidance_section(sheet: _Sheet, release: dict | None):
     if not release:
         sheet.gaps.append("no earnings-release 8-K filed by the trade date was found")
+        return
+    unchecked = release.get("unchecked_8ks")
+    if unchecked:
+        sheet.gaps.append(f"{unchecked} newer 8-K filing(s) could not be opened to check whether "
+                          "they are earnings releases (a lookup failure in this tool)"
+                          + (", so the release quoted below may not be the latest"
+                             if release.get("filed") else "; treat guidance as unknown"))
+    if not release.get("filed"):
         return
     if release.get("predates_period"):
         sheet.gaps.append(
@@ -488,7 +610,8 @@ def build_fact_sheet(ticker: str, trade_date: str, asset_type: str = "stock") ->
         try:
             snap = sec_edgar.get_company_snapshot(ticker, as_of)
             if snap is None:
-                sheet.gaps.append("not an SEC filer (no EDGAR data)")
+                sheet.gaps.append("no SEC company financial data (not an operating-company "
+                                  "filer: funds, trusts and most foreign issuers file none)")
         except sec_edgar.EdgarNotConfiguredError:
             sheet.gaps.append("SEC EDGAR not configured (set SEC_EDGAR_USER_AGENT)")
         except Exception as exc:  # noqa: BLE001
@@ -497,14 +620,15 @@ def build_fact_sheet(ticker: str, trade_date: str, asset_type: str = "stock") ->
         filed_period = (snap or {}).get("latest_filing", {}) or {}
         try:
             ctx.update(_balance_section(sheet, ticker_obj, as_of,
-                                        filed_period.get("period_end"), ctx.get("price")))
+                                        filed_period.get("period_end"), ctx.get("price"),
+                                        sic=(snap or {}).get("sic")))
         except Exception as exc:  # noqa: BLE001
             sheet.gaps.append(f"balance sheet unavailable ({type(exc).__name__})")
 
         if snap:
             try:
                 _sec_section(sheet, snap, ctx.get("ev"), as_of, ctx.get("shares"),
-                             ctx.get("balance_period"))
+                             ctx.get("balance_period"), ctx.get("vendor_revenue"))
                 _guidance_section(sheet, snap.get("earnings_release"))
             except Exception as exc:  # noqa: BLE001
                 sheet.gaps.append(f"SEC section failed ({type(exc).__name__})")

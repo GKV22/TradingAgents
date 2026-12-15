@@ -35,7 +35,8 @@ class _FakeTicker:
              "sell": [np.int64(0)], "strongSell": [np.int64(0)]})
         self.upgrades_downgrades = pd.DataFrame()
         self.earnings_history = pd.DataFrame()
-        self.info = {"shortPercentOfFloat": 0.054, "shortRatio": 1.5}
+        self.info = {"shortPercentOfFloat": 0.054, "shortRatio": 1.5,
+                     "financialCurrency": "USD", "sharesOutstanding": 163.055e6}
 
 
 SNAP = {
@@ -364,6 +365,9 @@ def _ticker_with_balance(values):
             super().__init__(*a)
             self.quarterly_balance_sheet = pd.DataFrame(
                 {pd.Timestamp("2026-07-31"): values}, index=_BALANCE_ROWS)
+            # The quoted price's share basis matches this balance sheet's count.
+            self.info = dict(self.info, sharesOutstanding=values[_BALANCE_ROWS.index(
+                "Ordinary Shares Number")])
     return Ticker
 
 
@@ -402,3 +406,206 @@ def test_critic_rechecks_net_cash_on_the_fact_sheet_basis():
     src = inspect.getsource(critic)
     assert "− total debt (state the sign explicitly)" not in src
     assert "lease obligations are not borrowings" in src
+
+
+# ── Refuse rather than guess (2026-12-14 sweep of 62 tickers) ────────────────
+
+def _gaps(out: str) -> str:
+    return out.split("### Data gaps", 1)[1] if "### Data gaps" in out else ""
+
+
+def _with_ticker(monkeypatch, **attrs):
+    class Ticker(_FakeTicker):
+        def __init__(self, *a):
+            super().__init__(*a)
+            for k, v in attrs.items():
+                setattr(self, k, v)
+    monkeypatch.setattr(fs.yf, "Ticker", Ticker)
+
+
+def _with_snap(monkeypatch, **changes):
+    snap = dict(SNAP, **changes)
+    monkeypatch.setattr(fs.sec_edgar, "get_company_snapshot", lambda t, d: snap)
+
+
+def test_balance_sheet_in_another_currency_is_not_priced_in_dollars(patched, monkeypatch):
+    # TSM, BABA, ASML, NVO: the vendor reports in TWD/CNY/EUR/DKK; "$" was wrong.
+    _with_ticker(monkeypatch, info={"financialCurrency": "TWD"})
+    out = fs.build_fact_sheet("TSM", "2026-10-23")
+    body = out.split("### Data gaps")[0]
+    assert "net cash" not in body and "Market cap" not in body
+    assert "TWD" in _gaps(out)
+
+
+def test_market_cap_refused_when_share_count_is_another_class(patched, monkeypatch):
+    # BRK-B: the balance sheet counts Class A equivalents (1.4M) against a Class B price.
+    _with_ticker(monkeypatch, info={"impliedSharesOutstanding": 2.12e9})
+    out = fs.build_fact_sheet("BRK-B", "2026-10-23")
+    assert "Market cap" not in out.split("### Data gaps")[0]
+    assert "share count" in _gaps(out).lower()
+
+
+def test_market_cap_kept_when_share_count_agrees(patched, monkeypatch):
+    _with_ticker(monkeypatch, info={"impliedSharesOutstanding": 165e6, "financialCurrency": "USD"})
+    assert "Market cap at decision price" in fs.build_fact_sheet("ZS", "2026-10-23")
+
+
+def test_balance_sheet_matches_quarter_the_vendor_labels_weeks_later(patched, monkeypatch):
+    # PEP: SEC period ends 6 Sep (36-week quarter); the vendor labels it 30 Sep.
+    rows = ["Cash And Cash Equivalents", "Other Short Term Investments",
+            "Total Debt", "Ordinary Shares Number"]
+    _with_ticker(monkeypatch, quarterly_balance_sheet=pd.DataFrame(
+        {pd.Timestamp("2026-09-30"): [7e9, 0.0, 4e9, 163e6],
+         pd.Timestamp("2026-06-30"): [5e9, 0.0, 4e9, 163e6]}, index=rows))
+    _with_snap(monkeypatch, latest_filing={"form": "10-Q", "filed": date(2026, 10, 9),
+                                           "period_end": date(2026, 9, 6)})
+    out = fs.build_fact_sheet("PEP", "2026-12-14")
+    assert "Balance sheet (period ended 2026-09-30)" in out
+
+
+def test_vendor_balance_sheet_older_than_the_filed_quarter_is_flagged(patched, monkeypatch):
+    # NVDA, CRM, WMT...: the 10-Q is filed but the vendor still shows the quarter before.
+    _with_snap(monkeypatch, latest_filing={"form": "10-Q", "filed": date(2026, 11, 26),
+                                           "period_end": date(2026, 10, 31)})
+    out = fs.build_fact_sheet("ZS", "2026-12-14")
+    assert "Balance sheet (period ended 2026-07-31" in out
+    assert "lags" in _gaps(out) and "2026-10-31" in _gaps(out)
+
+
+def test_ttm_revenue_needs_four_consecutive_quarters(patched, monkeypatch):
+    # XOM, FDX: a missing quarter made the "12-month" sum span 15 months.
+    qs = [{"start": date(2025, 1, 1), "end": date(2025, 3, 31), "revenue": 1e9},
+          {"start": date(2025, 7, 1), "end": date(2025, 9, 30), "revenue": 1e9},
+          {"start": date(2025, 10, 1), "end": date(2025, 12, 31), "revenue": 1e9},
+          {"start": date(2026, 1, 1), "end": date(2026, 3, 31), "revenue": 1e9}]
+    _with_snap(monkeypatch, quarters=qs)
+    out = fs.build_fact_sheet("ZS", "2026-05-15")
+    assert "TTM revenue" not in out.split("### Data gaps")[0]
+    assert "consecutive" in _gaps(out)
+
+
+def test_zero_prior_year_revenue_does_not_drop_the_section(patched, monkeypatch):
+    qs = [{"start": date(2025, 5, 1), "end": date(2025, 7, 31), "revenue": 0.0},
+          {"start": date(2026, 5, 1), "end": date(2026, 7, 31), "revenue": 898.2e6}]
+    _with_snap(monkeypatch, quarters=qs)
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "SEC section failed" not in out
+    assert "| 2026-07-31 | $898.2M | n/a |" in out
+
+
+def test_sec_revenue_far_from_the_vendor_figure_is_withheld(patched, monkeypatch):
+    # MET, AMT, BRK-B: a narrow revenue tag ($728M a quarter for an insurer).
+    _with_ticker(monkeypatch, quarterly_income_stmt=pd.DataFrame(
+        {pd.Timestamp("2026-07-31"): [161.872e6, 3.0e9]},
+        index=["Diluted Average Shares", "Total Revenue"]))
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "| 2026-07-31 | $898.2M" not in out
+    assert "revenue" in _gaps(out).lower() and "vendor" in _gaps(out).lower()
+
+
+def test_sec_revenue_close_to_the_vendor_figure_is_shown(patched, monkeypatch):
+    _with_ticker(monkeypatch, quarterly_income_stmt=pd.DataFrame(
+        {pd.Timestamp("2026-07-31"): [161.872e6, 900e6]},
+        index=["Diluted Average Shares", "Total Revenue"]))
+    assert "| 2026-07-31 | $898.2M" in fs.build_fact_sheet("ZS", "2026-10-23")
+
+
+@pytest.mark.parametrize("eps,why", [
+    # MCD: 708.3 "shares" (millions tagged as units) gave EPS of $12.7M.
+    ({"end": date(2026, 7, 31), "net_income": 8.9e9, "diluted_shares": 708.3, "eps": 1.26e7},
+     "share count"),
+    # CAT: the only NetIncomeLoss facts were from 2011.
+    ({"end": date(2011, 9, 30), "net_income": 4.0e9, "diluted_shares": 650e6, "eps": 6.15},
+     "2011-09-30"),
+])
+def test_implausible_or_stale_eps_is_withheld(patched, monkeypatch, eps, why):
+    _with_snap(monkeypatch, ttm_eps=eps)
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "GAAP diluted EPS" not in out.split("### Data gaps")[0]
+    assert why in _gaps(out) and "EPS" in _gaps(out)
+
+
+def test_missing_eps_is_a_gap_not_silence(patched, monkeypatch):
+    # V, BRK-B, AMT, FDX, XOM: no EPS line and no word about it.
+    _with_snap(monkeypatch, ttm_eps=None)
+    assert "EPS" in _gaps(fs.build_fact_sheet("ZS", "2026-10-23"))
+
+
+def test_leases_larger_than_total_debt_are_not_split_out(patched, monkeypatch):
+    # The lease figure cannot sit inside a smaller "Total Debt".
+    monkeypatch.setattr(fs.yf, "Ticker",
+                        _ticker_with_balance([100e6, 0.0, 50e6, 400e6, 40e6]))
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "before lease obligations" not in out
+    assert "− total debt $50.0M = **net cash $50.0M**" in out
+    assert "lease" in _gaps(out).lower()
+
+
+def test_blank_short_term_investments_are_not_treated_as_zero(patched, monkeypatch):
+    rows = ["Cash And Cash Equivalents", "Other Short Term Investments",
+            "Total Debt", "Ordinary Shares Number"]
+    _with_ticker(monkeypatch, quarterly_balance_sheet=pd.DataFrame(
+        {pd.Timestamp("2026-07-31"): [928.35e6, np.nan, 1855.82e6, 163.055e6]}, index=rows))
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "short-term investments $0.0M" not in out
+    assert "short-term investments not reported" in out
+
+
+def test_unchecked_newer_8k_is_a_gap_beside_the_quoted_release(patched, monkeypatch):
+    _with_snap(monkeypatch, earnings_release=dict(SNAP["earnings_release"], unchecked_8ks=2))
+    assert "2 newer 8-K" in _gaps(fs.build_fact_sheet("ZS", "2026-10-23"))
+
+
+def test_moving_average_longer_than_the_history_is_not_shown(patched, monkeypatch):
+    # A recent listing: 100 sessions cannot give a 200-day average.
+    monkeypatch.setattr(fs, "_verified_rows", lambda s, d: _rows().tail(100).reset_index(drop=True))
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "50-day SMA" in out and "200-day SMA" not in out
+
+
+def test_fund_without_a_balance_sheet_gets_a_plain_gap(patched, monkeypatch):
+    # SPY: no company balance sheet at all. Say so, not "(ValueError)".
+    _with_ticker(monkeypatch, quarterly_balance_sheet=pd.DataFrame())
+    gaps = _gaps(fs.build_fact_sheet("ZS", "2026-10-23"))
+    assert "no quarterly balance sheet from the price vendor" in gaps
+    assert "Error)" not in gaps
+
+
+@pytest.mark.parametrize("sic, industry", [
+    ("6021", "Banks - Diversified"),        # JPM
+    ("6141", "Credit Services"),            # a card lender
+    ("6211", "Capital Markets"),            # a broker-dealer
+    ("6331", "Insurance - Diversified"),    # BRK-B, PGR
+    (None, "Banks - Regional"),             # no SEC data: the vendor's industry decides
+    (None, "Insurance - Life"),
+])
+def test_bank_or_insurer_gets_market_cap_but_no_net_cash_or_ev(patched, monkeypatch, sic, industry):
+    # JPM: deposits are its funding, so "net cash $334B" and an EV were meaningless.
+    # Lenders, broker-dealers and insurers are funded the same way.
+    _with_snap(monkeypatch, sic=sic)
+    _with_ticker(monkeypatch, info={"industry": industry, "financialCurrency": "USD",
+                                    "sharesOutstanding": 163.055e6})
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    body = out.split("### Data gaps", 1)[0]
+    assert "Market cap at decision price" in body
+    assert "**net cash" not in body and "enterprise value" not in body and "EV / TTM" not in body
+    assert "not meaningful" in _gaps(out)
+
+
+@pytest.mark.parametrize("info", [{}, {"financialCurrency": "USD"}, {"sharesOutstanding": 163.055e6}])
+def test_thin_vendor_summary_gives_no_dollar_figures(patched, monkeypatch, info):
+    # The vendor's summary came back partial: currency or share basis unknown.
+    # TSM replayed this way printed TWD figures as dollars.
+    _with_ticker(monkeypatch, info=info)
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "Market cap at decision price" not in out.split("### Data gaps", 1)[0]
+    assert "could not be checked" in _gaps(out) or "did not state" in _gaps(out)
+
+
+def test_payment_network_filed_under_credit_services_keeps_net_cash(patched, monkeypatch):
+    # Visa: the vendor says "Credit Services", but SEC SIC 7389 says it is not a lender.
+    _with_snap(monkeypatch, sic="7389")
+    _with_ticker(monkeypatch, info={"industry": "Credit Services", "financialCurrency": "USD",
+                                    "sharesOutstanding": 163.055e6})
+    out = fs.build_fact_sheet("ZS", "2026-10-23")
+    assert "**net cash" in out and "enterprise value" in out

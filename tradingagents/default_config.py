@@ -92,10 +92,11 @@ DEFAULT_CONFIG = _apply_env_overrides({
     "google_thinking_level": None,      # "high", "minimal", etc.
     "openai_reasoning_effort": None,    # "medium", "high", "low"
     "anthropic_effort": None,           # "high", "medium", "low"
-    # Sampling temperature, forwarded to every provider when set. None leaves
-    # each provider at its own default. Lower values reduce run-to-run
-    # variation on models that honor it; reasoning models largely ignore it
-    # and no setting makes LLM output bit-identical across runs (see README).
+    # Sampling temperature, forwarded to every provider when set. None means 0
+    # on models that honour it (OpenAI non-reasoning models, Gemini 2.x) and
+    # the provider's own default elsewhere: reasoning models ignore or reject
+    # it, and current Claude models reject any value. No setting makes LLM
+    # output bit-identical across runs (see README).
     "temperature": None,
     # SDK retry budget forwarded to every provider chat client. None leaves each
     # provider/SDK at its own default (usually 2). Raise it to ride out bursty

@@ -30,7 +30,7 @@ def create_research_manager(llm):
 ---
 
 **Step 1 — Consistency audit (required before rating):**
-Before forming a view, check for internal contradictions in the analyst reports referenced by the debate:
+Before forming a view, check the figures the debaters quote for internal contradictions, and against the fact sheet:
 - Do technical indicator labels match the underlying values? (e.g., if 50-SMA > 200-SMA, "death cross" is wrong — flag it)
 - Are all cited financial figures consistent? (e.g., does implied forward EPS reconcile with reported GAAP EPS and share count?)
 - Are margin percentages consistent with the revenue and gross-profit figures quoted?

@@ -24,6 +24,12 @@ def main() -> None:
 
     if args.dev:
         os.environ["TRADINGAGENTS_WEB_DEV"] = "1"
+    # The server answers only to this machine's own names. A specific --host is
+    # added to them; with 0.0.0.0 list the names other machines will use in
+    # TRADINGAGENTS_WEB_ALLOWED_HOSTS (comma-separated).
+    if args.host not in ("0.0.0.0", "::", ""):
+        extra = os.environ.get("TRADINGAGENTS_WEB_ALLOWED_HOSTS", "")
+        os.environ["TRADINGAGENTS_WEB_ALLOWED_HOSTS"] = ",".join(filter(None, [extra, args.host]))
 
     import uvicorn
 

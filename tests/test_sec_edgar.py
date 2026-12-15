@@ -87,6 +87,32 @@ def test_freshest_revenue_concept_wins():
     assert edgar.quarterly_revenue(facts, date(2026, 10, 1))[-1]["revenue"] == 2.0
 
 
+def test_wider_revenue_tag_wins_when_two_end_on_the_same_quarter():
+    # Insurers (MET) tag contract revenue (fees only) beside total "Revenues"
+    # (premiums included); both run to the latest quarter. The total is revenue.
+    facts = {"facts": {"us-gaap": {
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
+            _fact("2026-04-01", "2026-06-30", 728.0, "2026-08-01")]}},
+        "Revenues": {"units": {"USD": [
+            _fact("2026-04-01", "2026-06-30", 18_000.0, "2026-08-01")]}},
+    }}}
+    assert edgar.quarterly_revenue(facts, date(2026, 10, 1))[-1]["revenue"] == 18_000.0
+
+
+def test_eps_uses_income_to_common_shareholders_when_net_income_tag_is_stale():
+    # CAT: NetIncomeLoss stopped in 2011; later filings tag income to common holders.
+    q = [("2025-10-01", "2025-12-31", 2.0, "2026-02-15"), ("2026-01-01", "2026-03-31", 2.0, "2026-05-01"),
+         ("2026-04-01", "2026-06-30", 2.0, "2026-08-01"), ("2026-07-01", "2026-09-30", 2.0, "2026-11-01")]
+    facts = {"facts": {"us-gaap": {
+        "NetIncomeLoss": {"units": {"USD": [_fact("2011-07-01", "2011-09-30", 1.0, "2011-11-01")]}},
+        "NetIncomeLossAvailableToCommonStockholdersBasic": {"units": {"USD": [_fact(*f) for f in q]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [
+            _fact("2026-07-01", "2026-09-30", 4.0, "2026-11-01")]}},
+    }}}
+    eps = edgar.ttm_gaap_eps(facts, date(2026, 12, 1))
+    assert eps["end"] == date(2026, 9, 30) and eps["eps"] == pytest.approx(2.0)
+
+
 def test_extract_outlook_handles_heading_variants():
     text = "Results\nRevenue grew.\nFinancial Outlook:\nRevenue of $935M.\n" \
            "These statements are forward-looking and may differ.\nMore."
@@ -284,6 +310,22 @@ def test_ttm_free_cash_flow():
     assert fcf["end"] == date(2026, 6, 30)
     assert fcf["ocf"] == pytest.approx(2_377.0)
     assert fcf["fcf"] == pytest.approx(2_377.0 - 25.0)
+
+
+@pytest.mark.parametrize("capex_tag", ["PaymentsToAcquireProductiveAssets",
+                                       "PaymentsForCapitalImprovements"])
+def test_free_cash_flow_reads_other_common_capex_tags(capex_tag):
+    # Large filers (e.g. Amazon) tag capex as productive assets; REITs as capital improvements.
+    facts = {"facts": {"us-gaap": {
+        k: {"units": {"USD": [
+            _fact("2025-07-01", "2025-09-30", v[0], "2025-11-05"),
+            _fact("2025-10-01", "2025-12-31", v[1], "2026-02-15", "10-K"),
+            _fact("2026-01-01", "2026-03-31", v[2], "2026-05-07"),
+            _fact("2026-01-01", "2026-06-30", v[2] + v[3], "2026-08-06"),
+        ]}} for k, v in (("NetCashProvidedByUsedInOperatingActivities", (500.0, 738.0, 481.0, 658.0)),
+                         (capex_tag, (8.0, 8.0, 5.0, 4.0)))
+    }}}
+    assert edgar.ttm_free_cash_flow(facts, date(2026, 9, 1))["fcf"] == pytest.approx(2_377.0 - 25.0)
 
 
 def test_headline_shortened_at_sentence_boundary():
@@ -639,3 +681,46 @@ def test_headline_taken_from_top_when_release_has_no_exhibit_label(monkeypatch):
     _release_fetch(monkeypatch, _headers_page(("EX-99.1", "pr.htm")), ["pr.htm"], release)
     rel = edgar.latest_earnings_release(1, date(2026, 12, 14))
     assert rel["headline"].startswith("Example Corp Reports Record Revenue of $57.0 Billion")
+
+
+# ── Lookup failures are reported, not mistaken for answers ──────────────────
+
+def test_8k_that_could_not_be_opened_is_reported_not_skipped(monkeypatch):
+    # The newer Q3 8-K's text cannot be fetched: the Q2 release must not be
+    # quoted as if it were the latest without saying a newer one went unchecked.
+    other = ("2026-08-20", "8-K", "9.01", "0001-26-000080", "2026-08-20")
+    _filings_fetch(monkeypatch, _index(other, _Q2_10Q, _Q2_RELEASE), {})  # main.htm missing -> KeyError
+    rel = edgar.latest_earnings_release(1, date(2026, 9, 1))
+    assert rel["filed"] == date(2026, 8, 6)
+    assert rel["unchecked_8ks"] == 1
+
+
+def test_financial_targets_heading_is_read_as_guidance():
+    text = ("Example Corp reports record revenue\n" + "x" * 250 + "\n"
+            "Financial Targets\nQ1 revenue of $6.25 billion to $6.30 billion.\n"
+            "Forward-Looking Statements\nThis release contains...")
+    out = edgar.extract_outlook(text)
+    assert out and "$6.25 billion" in out
+
+
+def test_corrupt_cache_file_is_fetched_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(edgar, "_cache_dir", lambda: tmp_path)
+    (tmp_path / "facts_1.json").write_text('{"facts": {"us-gaap"', encoding="utf-8")  # cut short
+    monkeypatch.setattr(edgar, "_fetch", lambda url: b'{"facts": {}}')
+    assert edgar._cached_json("https://data.sec.gov/x", "facts_1.json", edgar._FACTS_TTL) == {"facts": {}}
+    assert (tmp_path / "facts_1.json").read_text(encoding="utf-8") == '{"facts": {}}'
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_fund_without_company_facts_is_not_an_operating_filer(monkeypatch):
+    # SPY has a CIK but no XBRL company facts (404): a clear "no data", not an error.
+    import requests
+
+    def not_found(cik):
+        resp = requests.Response()
+        resp.status_code = 404
+        raise requests.HTTPError("404 Client Error", response=resp)
+
+    monkeypatch.setattr(edgar, "lookup_cik", lambda t: 884394)
+    monkeypatch.setattr(edgar, "_company_facts", not_found)
+    assert edgar.get_company_snapshot("SPY", date(2026, 12, 14)) is None

@@ -51,15 +51,41 @@ def _unique(path: Path) -> Path:
     return candidate
 
 
-def status_line(decision: str | None) -> str:
-    """Header status: the decision, or why there is none to show."""
+_DECISION_SECTION = "Portfolio Manager Decision"
+
+
+def status_line(decision: str | None, missing: list[str] | tuple[str, ...] = (),
+                problem: str | None = None, stopped: bool = False) -> str:
+    """Header status: the decision, and anything that makes the report less than whole.
+
+    "Complete" only when there is a decision, no section is missing and nothing
+    failed; otherwise the badge says what is wrong.
+    """
+    esc = html.escape
+    notes = []
+    if missing:
+        notes.append("missing sections: " + ", ".join(esc(m) for m in missing))
+    if problem and decision is not None:
+        notes.append(f"the run failed after the decision ({esc(problem)})")
+    tail = "; ".join(notes)
+
     if decision is None:
-        return ('<span class="status incomplete">Incomplete — the run stopped before the '
-                'final decision</span>')
-    if decision == UNKNOWN_RATING:
-        return ('<span class="status incomplete">Complete — no rating could be read from the '
-                'final decision; see the Portfolio Manager section</span>')
-    return f'<span class="status complete">Complete — decision: {html.escape(str(decision))}</span>'
+        if stopped:
+            text = "Stopped before the final decision (stopped by the user)"
+        elif problem:
+            text = f"Failed before the final decision: {esc(problem)}"
+        else:
+            text = "Incomplete — the run stopped before the final decision"
+        return f'<span class="status incomplete">{text}</span>'
+    if str(decision).split(" — ")[0] == UNKNOWN_RATING:  # also "Unknown — DO NOT TRADE"
+        text = "Decision unreadable — no rating could be read from the final decision"
+        if _DECISION_SECTION not in missing:
+            text += "; see the Portfolio Manager section"
+        return f'<span class="status incomplete">{text}{"; " + tail if tail else ""}</span>'
+    if tail:
+        return (f'<span class="status incomplete">Incomplete — decision: {esc(str(decision))}; '
+                f'{tail}</span>')
+    return f'<span class="status complete">Complete — decision: {esc(str(decision))}</span>'
 
 
 def save_report(
@@ -68,10 +94,19 @@ def save_report(
     sections: list[tuple[str, str]],
     decision: str | None,
     duration_s: float,
+    expected: list[str] | None = None,
+    problem: str | None = None,
+    stopped: bool = False,
 ) -> Path:
-    """Write sections (title, markdown) to a PDF (or HTML fallback) and return its path."""
+    """Write sections (title, markdown) to a PDF (or HTML fallback) and return its path.
+
+    ``expected`` lists the section titles this run should have produced; any
+    that are absent or empty are named in the header.
+    """
     title = f"TradingAgents — {ticker} {date}"
-    status = status_line(decision)
+    present = {t for t, c in sections if (c or "").strip()}
+    missing = [t for t in (expected or []) if t not in present]
+    status = status_line(decision, missing=missing, problem=problem, stopped=stopped)
     minutes, seconds = divmod(int(duration_s), 60)
     body = "\n".join(
         f"<section><h2>{html.escape(t)}</h2>\n{_md.render(c or '')}</section>" for t, c in sections

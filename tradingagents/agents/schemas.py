@@ -135,8 +135,8 @@ class TraderProposal(BaseModel):
     )
     reasoning: str = Field(
         description=(
-            "The case for this action, anchored in the analysts' reports and "
-            "the research plan. Two to four sentences."
+            "The case for this action, anchored in the research plan and the "
+            "fact sheet. Two to four sentences."
         ),
     )
     entry_price: float | None = Field(
@@ -233,8 +233,10 @@ class PortfolioDecision(BaseModel):
 
     rating: PortfolioRating = Field(
         description=(
-            "The final position rating. Exactly one of Buy / Overweight / Hold / "
-            "Underweight / Sell, picked based on the analysts' debate."
+            "The final rating: the call for new money, i.e. for someone deciding "
+            "whether to buy this instrument now. Exactly one of Buy / Overweight / "
+            "Hold / Underweight / Sell, picked based on the analysts' debate. Advice "
+            "for existing holders belongs in the Decision section, not here."
         ),
     )
     executive_summary: str = Field(
@@ -250,7 +252,8 @@ class PortfolioDecision(BaseModel):
             "Must follow this exact five-section structure in markdown. Use markdown "
             "pipe tables, never HTML tags, and put each heading on its own line:\n\n"
             "## 1. Verified Facts\n"
-            "A table of confirmed values pulled directly from analyst reports: "
+            "A table of confirmed values, taken from the fact sheet where it has "
+            "them, otherwise from the plans and the debate: "
             "current price, 50-day SMA, 200-day SMA, 52-week high/low, "
             "trailing EPS (GAAP), forward EPS (source and basis), "
             "forward P/E, PEG (with growth rate cited), revenue (TTM), "
@@ -273,12 +276,24 @@ class PortfolioDecision(BaseModel):
             "not a fixed percentage), technical invalidation (ATR-based or named zone, "
             "not a tight noise stop), fundamental invalidation (specific metrics and thresholds).\n\n"
             "## 5. Data Quality Report\n"
-            "List any contradictions found across analyst reports (e.g. SMA labels "
-            "vs values, margin figures that do not reconcile), unverified assumptions "
-            "presented as facts, missing data (FRED unavailable, no consensus EPS, etc.), "
-            "and an overall reliability assessment. If core numbers do not reconcile, "
-            "set a DO-NOT-TRADE flag and explain why."
+            "List any contradictions found across the fact sheet, the plans and the "
+            "debate (e.g. SMA labels vs values, margin figures that do not reconcile), "
+            "unverified assumptions presented as facts, missing data (FRED unavailable, "
+            "no consensus EPS, etc.), and an overall reliability assessment. If core "
+            "numbers do not reconcile, set the do_not_trade field and give the reason."
         ),
+    )
+    do_not_trade: bool = Field(
+        default=False,
+        description=(
+            "True when core figures do not reconcile, so the analysis cannot support "
+            "acting on the rating. The rating still states the direction the "
+            "remaining evidence points."
+        ),
+    )
+    do_not_trade_reason: str | None = Field(
+        default=None,
+        description="When do_not_trade is true: which figures do not reconcile, in one or two sentences.",
     )
     price_target: float | None = Field(
         default=None,
@@ -348,9 +363,11 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
     ``**Executive Summary**``, ``**Investment Thesis**``) that downstream
     parsers and the report writers already handle.
     """
-    parts = [
-        f"**Rating**: {decision.rating.value}",
-        "",
+    parts = [f"**Rating**: {decision.rating.value}", ""]
+    if decision.do_not_trade:
+        reason = (decision.do_not_trade_reason or "core figures do not reconcile").strip()
+        parts += [f"**DO NOT TRADE**: {reason}", ""]
+    parts += [
         f"**Executive Summary**: {decision.executive_summary}",
         "",
         "**Investment Thesis**:",

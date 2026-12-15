@@ -20,6 +20,8 @@ _EFFORT_EXACT = {
     "claude-mythos-preview",  # non-standard preview name; effort-capable
     "claude-mythos-5",        # Fable 5 twin (Project Glasswing); effort-capable
 }
+_MODERN_CLAUDE = re.compile(r"^claude-(opus|sonnet|haiku|fable|mythos)-([4-9]|\d{2})")
+_MIN_MAX_TOKENS = 32000
 _EFFORT_MODEL = re.compile(r"^claude-(opus|sonnet|fable)-(\d+)(?:-(\d+))?$")
 _EFFORT_MIN_VERSION = {"opus": (4, 5), "sonnet": (4, 6), "fable": (5, 0)}
 
@@ -71,7 +73,15 @@ class AnthropicClient(BaseLLMClient):
                 continue
             llm_kwargs[key] = self.kwargs[key]
 
-        return NormalizedChatAnthropic(**llm_kwargs)
+        llm = NormalizedChatAnthropic(**llm_kwargs)
+        # LangChain caps a model it has no profile for at 4,096 output tokens,
+        # which cuts long reports (and adaptive thinking) short. Current Claude
+        # models allow far more.
+        current = getattr(llm, "max_tokens", None)
+        if ("max_tokens" not in self.kwargs and isinstance(current, int)
+                and current < _MIN_MAX_TOKENS and _MODERN_CLAUDE.match(self.model.lower())):
+            llm = NormalizedChatAnthropic(**llm_kwargs, max_tokens=_MIN_MAX_TOKENS)
+        return llm
 
     def validate_model(self) -> bool:
         """Validate model for Anthropic."""

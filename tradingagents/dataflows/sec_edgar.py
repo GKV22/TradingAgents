@@ -60,11 +60,16 @@ RECEIVABLE_CONCEPTS = (
     "AccountsAndOtherReceivablesNetCurrent",
     "ReceivablesNetCurrent",
 )
+NET_INCOME_CONCEPTS = ("NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic")
 SBC_CONCEPTS = ("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense")
 BUYBACK_CONCEPTS = ("PaymentsForRepurchaseOfCommonStock", "PaymentsForRepurchaseOfEquity")
 ACQUISITION_CONCEPTS = ("PaymentsToAcquireBusinessesNetOfCashAcquired",)
 OCF_CONCEPTS = ("NetCashProvidedByUsedInOperatingActivities",)
-CAPEX_CONCEPTS = ("PaymentsToAcquirePropertyPlantAndEquipment",)
+CAPEX_CONCEPTS = (
+    "PaymentsToAcquirePropertyPlantAndEquipment",
+    "PaymentsToAcquireProductiveAssets",   # property and equipment plus intangibles (e.g. Amazon)
+    "PaymentsForCapitalImprovements",      # REITs
+)
 # Software companies often tag their main investment spend as capitalised software.
 SOFTWARE_CAPEX_CONCEPTS = ("PaymentsToDevelopSoftware",)
 CASH_CONCEPTS = ("CashAndCashEquivalentsAtCarryingValue",)
@@ -80,7 +85,7 @@ CONVERTIBLE_CURRENT_CONCEPTS = ("ConvertibleNotesPayableCurrent", "ConvertibleDe
 CONVERSION_PRICE_CONCEPT = "DebtInstrumentConvertibleConversionPrice1"
 HEDGE_PAYMENT_CONCEPTS = ("PaymentsForProceedsFromHedgeFinancingActivities",)
 
-_OUTLOOK_HEADINGS = ("outlook", "guidance")
+_OUTLOOK_HEADINGS = ("outlook", "guidance", "financial targets")
 _OUTLOOK_END_MARKERS = (
     "these statements are forward-looking",
     "forward-looking statements",
@@ -142,10 +147,16 @@ def _cached_json(url: str, name: str, ttl: timedelta) -> Any:
     if path.exists():
         age = datetime.now() - datetime.fromtimestamp(path.stat().st_mtime)
         if age < ttl:
-            with path.open(encoding="utf-8") as f:
-                return json.load(f)
+            try:
+                with path.open(encoding="utf-8") as f:
+                    return json.load(f)
+            except (ValueError, OSError) as exc:  # cut-short or corrupt file: fetch again
+                logger.warning("SEC cache file %s unreadable (%s); fetching again", name, exc)
     data = json.loads(_fetch(url))
-    path.write_text(json.dumps(data), encoding="utf-8")
+    # Write then rename, so a crash mid-write never leaves a cut-short cache file.
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)
     return data
 
 
@@ -217,7 +228,7 @@ def _instants(facts: dict, concept: str, as_of: date) -> dict[date, float]:
 
 
 def quarterly_flow(facts: dict, concepts: tuple[str, ...], as_of: date,
-                   unit: str = "USD") -> dict[tuple[date, date], float]:
+                   unit: str = "USD", prefer_larger: bool = False) -> dict[tuple[date, date], float]:
     """Quarterly values of an additive flow (revenue, net income), keyed (start, end).
 
     Fiscal Q4 is rarely tagged as a quarter (only the 10-K annual is), so it is
@@ -225,9 +236,17 @@ def quarterly_flow(facts: dict, concepts: tuple[str, ...], as_of: date,
     year-to-date (6 and 9 months), so a quarter is also derived as the
     difference between consecutive year-to-date totals. When several concepts
     exist, the one with the freshest data is used (companies switch tags over time).
+    With ``prefer_larger``, a tie on freshness goes to the larger latest value:
+    for revenue, a narrow tag (e.g. an insurer's fee revenue) can run beside the total.
     """
     candidates = [_entries(facts, c, as_of, unit) for c in concepts]
-    entries = max(candidates, key=lambda es: es[-1]["end"] if es else "", default=[])
+
+    def freshness(es):
+        if not es:
+            return ("", 0.0)
+        return (es[-1]["end"], float(es[-1]["val"]) if prefer_larger else 0.0)
+
+    entries = max(candidates, key=freshness, default=[])
     quarters = {
         (_d(e["start"]), _d(e["end"])): float(e["val"])
         for e in entries if 80 <= (_duration_days(e) or 0) <= 100
@@ -256,7 +275,7 @@ def quarterly_flow(facts: dict, concepts: tuple[str, ...], as_of: date,
 
 def quarterly_revenue(facts: dict, as_of: date) -> list[dict]:
     """Quarterly revenue (oldest first), deriving fiscal Q4 as FY minus Q1-Q3."""
-    quarters = quarterly_flow(facts, REVENUE_CONCEPTS, as_of)
+    quarters = quarterly_flow(facts, REVENUE_CONCEPTS, as_of, prefer_larger=True)
     return [
         {"start": s, "end": t, "revenue": v}
         for (s, t), v in sorted(quarters.items(), key=lambda kv: kv[0][1])
@@ -266,7 +285,8 @@ def quarterly_revenue(facts: dict, as_of: date) -> list[dict]:
 def ttm_gaap_eps(facts: dict, as_of: date) -> dict | None:
     """Trailing-twelve-month GAAP diluted EPS, approximated as TTM net income ÷
     the latest quarter's diluted weighted-average shares."""
-    income = quarterly_flow(facts, ("NetIncomeLoss",), as_of)
+    # Some filers stopped tagging NetIncomeLoss and tag income to common holders instead.
+    income = quarterly_flow(facts, NET_INCOME_CONCEPTS, as_of)
     last4 = sorted(income.items(), key=lambda kv: kv[0][1])[-4:]
     if len(last4) < 4 or (last4[-1][0][1] - last4[0][0][0]).days > 380:
         return None
@@ -518,16 +538,24 @@ def _filing_folder(cik: int, accession: str) -> str | None:
     return f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc_path}/"
 
 
-def _reports_results(cik: int, accession: str) -> bool:
-    """True when the 8-K's own text has Item 2.02 (results of operations)."""
+def _reports_results(cik: int, accession: str) -> bool | None:
+    """True when the 8-K's own text has Item 2.02 (results of operations).
+
+    None when the filing could not be read: unknown, which is not "no".
+    """
     base = _filing_folder(cik, accession)
-    main = base and next((n for k, n in _document_list(base, accession) if k == "8-K"), None)
+    if not base:
+        return False
+    docs = _document_list(base, accession)
+    if not docs:
+        return None
+    main = next((n for k, n in docs if k == "8-K"), None)
     if not main:
         return False
     try:
         text = _html_to_text(_fetch(base + main).decode("utf-8", "replace"))
-    except Exception:  # noqa: BLE001 — an unreadable filing is not a release
-        return False
+    except Exception:  # noqa: BLE001 — reported by the caller as unchecked
+        return None
     return re.search(r"(?i)\bitem\s*2\.02\b", text) is not None
 
 
@@ -556,18 +584,28 @@ def latest_earnings_release(cik: int, as_of: date) -> dict | None:
         listed = items[i] if i < len(items) else ""
         if form == "8-K" and filed and filed <= as_of and ("2.02" in listed or "9.01" in listed):
             candidates.append((filed, "2.02" in listed, accs[i]))
-    best, checks = None, 0
+    best, checks, unchecked = None, 0, 0
     for filed, tagged, acc in sorted(candidates, reverse=True):
         if tagged:
             best = (filed, acc)
             break
         if checks < _UNTAGGED_8K_CHECKS:
             checks += 1
-            if _reports_results(cik, acc):
+            found = _reports_results(cik, acc)
+            if found is None:
+                unchecked += 1
+            elif found:
                 best = (filed, acc)
                 break
-    if not best:
-        return None
+    release = _read_release(cik, subs, as_of, best) if best else None
+    if unchecked:
+        # Newer 8-Ks that could not be opened may be the real latest release.
+        release = dict(release or {"filed": None}, unchecked_8ks=unchecked)
+    return release
+
+
+def _read_release(cik: int, subs: dict, as_of: date, best: tuple) -> dict | None:
+    """The release text and outlook of the chosen 8-K (see latest_earnings_release)."""
     filed, acc = best
     base = _filing_folder(cik, acc)
     if not base:
@@ -626,7 +664,13 @@ def get_company_snapshot(ticker: str, as_of: date) -> dict | None:
     cik = lookup_cik(ticker)
     if cik is None:
         return None
-    facts = _company_facts(cik)
+    try:
+        facts = _company_facts(cik)
+    except requests.HTTPError as exc:
+        # Funds and trusts (SPY) have a CIK but no XBRL company facts.
+        if exc.response is not None and exc.response.status_code == 404:
+            return None
+        raise
     subs = _submissions(cik)
 
     revenue = quarterly_revenue(facts, as_of)
@@ -644,6 +688,7 @@ def get_company_snapshot(ticker: str, as_of: date) -> dict | None:
     return {
         "cik": cik,
         "name": subs.get("name"),
+        "sic": subs.get("sic"),  # SEC industry code, e.g. "6021" for a national bank
         "fiscal_year_end": fye if re.fullmatch(r"\d{4}", fye) else None,
         "latest_filing": latest_filing,
         "quarters": revenue,

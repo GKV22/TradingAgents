@@ -8,6 +8,7 @@ import json
 from datetime import date
 
 import pytest
+import yaml
 
 import web.evaluator as ev
 
@@ -18,7 +19,9 @@ PRICES = {
 
 
 def closes(symbol, day):
-    return PRICES.get((symbol, day))
+    """(close, date of that close) as the real lookup returns, or None."""
+    price = PRICES.get((symbol, day))
+    return (price, day) if price else None
 
 
 @pytest.fixture
@@ -88,7 +91,7 @@ def test_ticker_is_validated_before_any_price_lookup(cases_dir):
     asked = []
     _case(cases_dir, "c1", ticker="../../etc/passwd")
     ev.record_due_outcomes(today=date(2026, 12, 14),
-                           close_fn=lambda s, d: asked.append(s) or 1.0)
+                           close_fn=lambda s, d: asked.append(s) or (1.0, d))
     assert asked == []
 
 
@@ -115,18 +118,83 @@ def memory_dirs(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_each_evaluated_run_records_outcomes_that_have_come_due(memory_dirs, monkeypatch):
+def test_run_evaluation_does_not_score_old_cases(memory_dirs, monkeypatch):
+    # Scoring old cases fetches prices; it runs after the report is saved, not here.
     called = []
     monkeypatch.setattr(ev, "record_due_outcomes", lambda: called.append(1) or 0)
-    ev.evaluate_run("run1", "ABC", "2026-12-14", "no yaml here", "Rating: Buy")
-    assert called == [1]
-
-
-def test_outcome_failure_does_not_break_the_run_evaluation(memory_dirs, monkeypatch):
-    def boom():
-        raise RuntimeError("yahoo down")
-
-    monkeypatch.setattr(ev, "record_due_outcomes", boom)
     record = ev.evaluate_run("run1", "ABC", "2026-12-14", "no yaml here", "Rating: Buy")
+    assert called == []
     assert record["run_id"] == "run1"
     assert (memory_dirs / "cases_dir" / "run1.json").exists()
+
+
+# ── What a case records as the decision ─────────────────────────────────────
+
+_CRITIC_SAYS_BUY = """```yaml
+decision:
+  original_action: BUY
+```"""
+
+
+def _saved_case(memory_dirs, run_id="run1"):
+    return json.loads((memory_dirs / "cases_dir" / f"{run_id}.json").read_text(encoding="utf-8"))
+
+
+def test_case_records_the_pipeline_rating_not_the_critic_restatement(memory_dirs):
+    ev.evaluate_run("run1", "ABC", "2026-12-14", _CRITIC_SAYS_BUY, "**Rating**: Hold", rating="Hold")
+    case = _saved_case(memory_dirs)
+    assert case["rating"] == "Hold"
+    assert case["critic_action"] == "BUY"
+    assert "original_action" not in case
+
+
+def test_case_rating_is_read_from_the_decision_when_not_given(memory_dirs):
+    ev.evaluate_run("run1", "ABC", "2026-12-14", "", "Some text.\n**Rating**: Underweight")
+    assert _saved_case(memory_dirs)["rating"] == "Underweight"
+
+
+# ── Prices used for an outcome ──────────────────────────────────────────────
+
+def test_close_from_well_before_the_review_date_is_not_used(cases_dir):
+    # A halted or delisted ticker: the newest close is ten days before the review date.
+    _case(cases_dir, "c1")
+
+    def stale(symbol, day):
+        if day == "2026-11-07" and symbol == "ABC":
+            return (95.0, "2026-10-28")
+        return closes(symbol, day)
+
+    assert ev.record_due_outcomes(today=date(2026, 12, 14), close_fn=stale) == 0
+    case = json.loads((cases_dir / "c1.json").read_text(encoding="utf-8"))
+    assert case["outcomes"] == {}
+    assert "2026-10-28" in case["outcome_problem"]["reason"]
+
+
+def test_outcome_names_the_dates_of_the_closes_used(cases_dir):
+    _case(cases_dir, "c1")
+    ev.record_due_outcomes(today=date(2026, 12, 14), close_fn=closes)
+    got = _outcomes(cases_dir, "c1")["2026-11-07"]
+    assert got["decision_close_date"] == "2026-10-08"
+    assert got["review_close_date"] == "2026-11-07"
+
+
+# ── Candidate rule ids come from critic text ────────────────────────────────
+
+@pytest.mark.parametrize("category", ["../../escaped", "valuation/error", "missing source", None, "VALUATION_ERROR"])
+def test_critic_category_cannot_steer_or_break_the_candidate_file(memory_dirs, category):
+    review = "```yaml\n" + yaml.safe_dump({"errors": [{
+        "category": category, "reusable_rule": True, "severity": "major",
+        "correction": "State the basis of every multiple.", "policy_scope": []}]}) + "```"
+    ev.evaluate_run("run1", "ABC", "2026-12-14", review, "**Rating**: Hold")
+    files = list(memory_dirs.rglob("*.yaml"))
+    assert len(files) == 1
+    assert files[0].parent == memory_dirs / "candidates_dir"
+    assert ev._valid_policy_id(files[0].stem)
+    assert (memory_dirs / "cases_dir" / "run1.json").exists()
+
+
+def test_case_records_a_do_not_trade_flag(memory_dirs):
+    ev.evaluate_run("run1", "ABC", "2026-12-14", "",
+                    "**Rating**: Buy\n\n**DO NOT TRADE**: figures do not reconcile", rating="Buy")
+    case = _saved_case(memory_dirs)
+    assert case["rating"] == "Buy" and case["do_not_trade"] is True

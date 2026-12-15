@@ -56,6 +56,16 @@ class ResolveInstrumentIdentityTests(unittest.TestCase):
         ):
             self.assertEqual(resolve_instrument_identity("TOTDY"), {})
 
+    def test_failed_lookup_is_not_cached(self):
+        # A one-off rate limit must not leave the ticker without identity (and
+        # without sector-scoped rules) for the rest of the server's life.
+        with patch("tradingagents.agents.utils.agent_utils.yf.Ticker",
+                   side_effect=RuntimeError("rate limited")):
+            self.assertEqual(resolve_instrument_identity("TOTDY"), {})
+        with patch("tradingagents.agents.utils.agent_utils.yf.Ticker") as mock:
+            mock.return_value.info = {"longName": "TOTO LTD.", "sector": "Industrials"}
+            self.assertEqual(resolve_instrument_identity("TOTDY")["sector"], "Industrials")
+
     def test_result_is_cached(self):
         with patch("tradingagents.agents.utils.agent_utils.yf.Ticker") as mock:
             mock.return_value.info = {"longName": "TOTO LTD."}
