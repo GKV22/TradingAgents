@@ -41,6 +41,7 @@ Trader's decision under review:
 Source reports:
 {instrument_context}
 Market Research Report: {market_research_report}
+Social Media Sentiment Report: {sentiment_report}
 News Report: {news_report}
 Fundamentals Report: {fundamentals_report}
 

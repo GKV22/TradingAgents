@@ -71,6 +71,21 @@ def test_aggressive_does_not_repeat_table_in_later_rounds():
     assert "Probability weight" not in p
 
 
+def test_every_risk_analyst_sees_all_four_analyst_reports():
+    from tradingagents.agents.risk_mgmt.conservative_debator import create_conservative_debator
+    from tradingagents.agents.risk_mgmt.neutral_debator import create_neutral_debator
+
+    reports = {"market_report": "MARKET-REPORT", "sentiment_report": "SENTIMENT-REPORT",
+               "news_report": "NEWS-REPORT", "fundamentals_report": "FUNDAMENTALS-REPORT"}
+    for create in (create_aggressive_debator, create_conservative_debator,
+                   create_neutral_debator):
+        llm = _llm()
+        create(llm)({**_state(), **reports})
+        p = _prompt(llm)
+        missing = [text for text in reports.values() if text not in p]
+        assert not missing, f"{create.__name__} prompt lacks {missing}"
+
+
 # ── How turns are recorded ─────────────────────────────────────────────────
 
 import pytest  # noqa: E402
