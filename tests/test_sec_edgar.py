@@ -1,5 +1,6 @@
 """SEC EDGAR vendor: configuration, host allowlist, point-in-time filtering."""
 
+import json
 from datetime import date
 
 import pytest
@@ -185,8 +186,7 @@ def test_latest_earnings_release_finds_spelled_out_exhibit_name(monkeypatch):
 
     def fake_fetch(url):
         if url.endswith("index.json"):
-            return ('{"directory": {"item": [%s]}}'
-                    % ", ".join('{"name": "%s"}' % n for n in names)).encode()
+            return json.dumps({"directory": {"item": [{"name": n} for n in names]}}).encode()
         return b"<p>2026 Outlook</p><p>For Q3 we expect revenue growth in the low thirties.</p>"
 
     monkeypatch.setattr(edgar, "_fetch", fake_fetch)
@@ -448,8 +448,7 @@ def _release_fetch(monkeypatch, headers, names, release=b"<p>Outlook</p><p>Reven
                 raise RuntimeError("404")
             return headers
         if url.endswith("index.json"):
-            return ('{"directory": {"item": [%s]}}'
-                    % ", ".join('{"name": "%s"}' % n for n in names)).encode()
+            return json.dumps({"directory": {"item": [{"name": n} for n in names]}}).encode()
         return release
 
     monkeypatch.setattr(edgar, "_fetch", fake_fetch)

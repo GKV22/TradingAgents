@@ -1,4 +1,5 @@
 """Recalculate Excel file using Microsoft Excel COM automation and check for errors."""
+import contextlib
 import json
 import os
 
@@ -53,7 +54,7 @@ try:
     def get_val(sheet_name, cell_addr):
         try:
             return wb.Worksheets(sheet_name).Range(cell_addr).Value
-        except:
+        except Exception:
             return None
 
     # Tab 2: OpCo P&L - rows based on our row map
@@ -98,8 +99,6 @@ try:
 except Exception as e:
     print(json.dumps({"status": "error", "message": str(e)}))
 finally:
-    try:
+    with contextlib.suppress(Exception):
         wb.Close(False)
-    except:
-        pass
     xl.Quit()

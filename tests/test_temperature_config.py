@@ -50,7 +50,10 @@ class TestTemperatureForwarding:
     ])
     def test_unset_temperature_leaves_provider_default_elsewhere(self, provider, model):
         llm = create_llm_client(provider=provider, model=model, api_key="placeholder").get_llm()
-        assert llm.temperature is None
+        # The default is the installed library's: langchain-google-genai, for
+        # one, reports 1.0 for Gemini 3 in some releases and None in others.
+        provider_default = type(llm)(model=model, api_key="placeholder").temperature
+        assert llm.temperature == provider_default
 
 
 @pytest.mark.unit

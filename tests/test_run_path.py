@@ -67,10 +67,8 @@ def test_state_log_keeps_the_fact_sheet_and_run_stamp(tmp_path):
     g.ticker = "ZS"
     g.log_states_dict = {}
     g.run_stamp.return_value = {"code_version": "abc1234"}
-    debate = {k: "" for k in ("bull_history", "bear_history", "history", "current_response",
-                              "judge_decision")}
-    risk = {k: "" for k in ("aggressive_history", "conservative_history", "neutral_history",
-                            "history", "judge_decision")}
+    debate = dict.fromkeys(("bull_history", "bear_history", "history", "current_response", "judge_decision"), "")
+    risk = dict.fromkeys(("aggressive_history", "conservative_history", "neutral_history", "history", "judge_decision"), "")
     state = {"company_of_interest": "ZS", "trade_date": "2026-12-14", "market_report": "",
              "sentiment_report": "", "news_report": "", "fundamentals_report": "",
              "investment_debate_state": debate, "trader_investment_plan": "",

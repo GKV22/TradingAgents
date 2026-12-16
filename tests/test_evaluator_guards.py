@@ -1,7 +1,7 @@
 """Policy-candidate guards in web.evaluator and the critic's LLM role."""
 
-import yaml
 import pytest
+import yaml
 
 import web.evaluator as ev
 
@@ -80,6 +80,7 @@ def test_unknown_scope_tags_kept_and_flagged(cand_dir):
 
 def test_critic_prompt_lists_tag_vocabulary():
     from unittest.mock import MagicMock
+
     from tradingagents.agents.critics.report_critic import create_report_critic
 
     llm = MagicMock()

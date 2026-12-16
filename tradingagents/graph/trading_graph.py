@@ -30,10 +30,10 @@ from tradingagents.agents.utils.agent_utils import (
 )
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.dataflows.config import set_config
+from tradingagents.dataflows.fact_sheet import build_fact_sheet
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.llm_clients import create_llm_client
-from tradingagents.dataflows.fact_sheet import build_fact_sheet
 from tradingagents.policy_store import policy_tags_for_identity, select_approved_policies
 from tradingagents.reporting import write_report_tree
 

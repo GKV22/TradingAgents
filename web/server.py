@@ -527,21 +527,23 @@ def _translate_chunk(
             events.append({"type": "agent_status", "agent": "Trader", "status": "in_progress"})
 
     # ── Trader ────────────────────────────────────────────────────────────
-    if chunk.get("trader_investment_plan"):
-        if "trader_investment_plan" not in _emitted_sections:
-            events.append(
-                {
-                    "type": "report_section",
-                    "section": "trader_investment_plan",
-                    "title": _SECTION_TITLES["trader_investment_plan"],
-                    "content": chunk["trader_investment_plan"],
-                }
-            )
-            _emitted_sections.add("trader_investment_plan")
-            events.append({"type": "agent_status", "agent": "Trader", "status": "completed"})
-            events.append(
-                {"type": "agent_status", "agent": "Aggressive Analyst", "status": "in_progress"}
-            )
+    if (
+        chunk.get("trader_investment_plan")
+        and "trader_investment_plan" not in _emitted_sections
+    ):
+        events.append(
+            {
+                "type": "report_section",
+                "section": "trader_investment_plan",
+                "title": _SECTION_TITLES["trader_investment_plan"],
+                "content": chunk["trader_investment_plan"],
+            }
+        )
+        _emitted_sections.add("trader_investment_plan")
+        events.append({"type": "agent_status", "agent": "Trader", "status": "completed"})
+        events.append(
+            {"type": "agent_status", "agent": "Aggressive Analyst", "status": "in_progress"}
+        )
 
     # ── Risk management ───────────────────────────────────────────────────
     if chunk.get("risk_debate_state"):

@@ -1,7 +1,7 @@
 """Tests for sector-scoped policy loading and slot allocation."""
 
-import yaml
 import pytest
+import yaml
 
 import tradingagents.policy_store as ps
 

@@ -66,8 +66,7 @@ _SHARE_RATIO_BAND = (2 / 3, 1.5)
 _REVENUE_MISMATCH = 0.25
 _ACTIONS = {"main": "maintains", "init": "initiates", "up": "upgrades to",
             "down": "downgrades to", "reit": "reiterates"}
-_MONTHS = ("January February March April May June July August September "
-           "October November December").split()
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
 
 def _m(v) -> str:

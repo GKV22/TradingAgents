@@ -257,7 +257,7 @@ def quarterly_flow(facts: dict, concepts: tuple[str, ...], as_of: date,
             ytd.setdefault(_d(e["start"]), []).append(e)
     for group in ytd.values():
         group.sort(key=lambda e: e["end"])
-        for prev, cur in zip(group, group[1:]):
+        for prev, cur in zip(group, group[1:], strict=False):
             key = (_d(prev["end"]) + timedelta(days=1), _d(cur["end"]))
             if 80 <= (key[1] - key[0]).days + 1 <= 100 and key not in quarters:
                 quarters[key] = float(cur["val"]) - float(prev["val"])
@@ -649,7 +649,8 @@ def _latest_periodic_filing(subs: dict, as_of: date) -> dict | None:
     recent = subs.get("filings", {}).get("recent", {})
     best = None
     for form, filed_s, period_s in zip(
-        recent.get("form", []), recent.get("filingDate", []), recent.get("reportDate", [])
+        recent.get("form", []), recent.get("filingDate", []), recent.get("reportDate", []),
+        strict=False,
     ):
         filed, period = _d(filed_s), _d(period_s)
         if form in ("10-Q", "10-K") and filed and period and filed <= as_of \

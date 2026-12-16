@@ -10,7 +10,7 @@ skills_path = r'C:\Users\geoff\AppData\Roaming\Claude\local-agent-mode-sessions\
 sys.path.insert(0, skills_path)
 
 # Patch soffice module before recalc imports it
-import office.soffice as soffice_mod
+import office.soffice as soffice_mod  # noqa: E402 (needs the sys.path entry above)
 
 
 def patched_get_soffice_env():
@@ -23,6 +23,6 @@ soffice_mod.get_soffice_env = patched_get_soffice_env
 target = r'C:\Users\geoff\OneDrive\Brookfield Gardens\Brookfield_Gardens_Financial_Model.xlsx'
 sys.argv = ['recalc.py', target, '120']
 
-import recalc
+import recalc  # noqa: E402 (needs the patch above)
 
 recalc.main()

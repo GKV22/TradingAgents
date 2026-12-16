@@ -1,13 +1,13 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from tradingagents.agents.utils.agent_utils import (
-    invoke_tool_analyst,
     get_global_news,
     get_instrument_context_from_state,
     get_language_instruction,
     get_macro_indicators,
     get_news,
     get_prediction_markets,
+    invoke_tool_analyst,
 )
 
 

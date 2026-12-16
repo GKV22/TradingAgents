@@ -71,7 +71,7 @@ def test_fallback_answer_is_marked_as_such():
 
 
 def _decision(**kw):
-    base = dict(rating=PortfolioRating("Buy"), executive_summary="s", investment_thesis="t")
+    base = {"rating": PortfolioRating("Buy"), "executive_summary": "s", "investment_thesis": "t"}
     return PortfolioDecision(**{**base, **kw})
 
 
@@ -100,8 +100,8 @@ def test_next_analyst_placeholder_does_not_repeat_the_fact_sheet():
 def test_trader_is_not_told_to_use_reports_it_never_receives():
     import inspect
 
-    from tradingagents.agents.trader import trader
     from tradingagents.agents import schemas
+    from tradingagents.agents.trader import trader
 
     assert "analysts' reports" not in inspect.getsource(trader)
     assert "analysts' reports" not in schemas.TraderProposal.model_json_schema().__repr__()

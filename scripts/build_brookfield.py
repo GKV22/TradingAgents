@@ -593,7 +593,7 @@ r3 += 1
 set_label(ws3.cell(r3, 1), "FSA Farm Ownership Loan Interest")
 ws3.cell(r3, 2).value = ""
 periods = [(1,12),(13,24),(25,36),(37,48)]
-for col, (start,end) in zip(range(3,7), periods):
+for col, (start,end) in zip(range(3,7), periods, strict=False):
     set_formula(ws3.cell(r3, col),
         f"=-CUMIPMT({a(14)}/12,{a(15)}*12,{a(4)}*{a(13)},{start},{end},0)")
 OWNERSHIP_INT_ROW = r3
@@ -602,7 +602,7 @@ r3 += 1
 # Infrastructure: principal=B19, rate=B20, term=B21
 set_label(ws3.cell(r3, 1), "Infrastructure Loan Interest")
 ws3.cell(r3, 2).value = ""
-for col, (start,end) in zip(range(3,7), periods):
+for col, (start,end) in zip(range(3,7), periods, strict=False):
     set_formula(ws3.cell(r3, col),
         f"=-CUMIPMT({a(20)}/12,{a(21)}*12,{a(19)},{start},{end},0)")
 INFRA_INT_ROW = r3
@@ -721,7 +721,9 @@ r3 += 1
 # Year N: principal + CUMPRINC(rate/12, term*12, principal, 1, N*12, 0)
 set_label(ws3.cell(r3, 1), "FSA Ownership Loan Balance")
 set_formula(ws3.cell(r3, 2), f"={a(4)}*{a(13)}")
-cumprinc_own = lambda n: f"={a(4)}*{a(13)}+CUMPRINC({a(14)}/12,{a(15)}*12,{a(4)}*{a(13)},1,{n*12},0)"
+def cumprinc_own(n):
+    return f"={a(4)}*{a(13)}+CUMPRINC({a(14)}/12,{a(15)}*12,{a(4)}*{a(13)},1,{n*12},0)"
+
 set_formula(ws3.cell(r3, 3), cumprinc_own(1))
 set_formula(ws3.cell(r3, 4), cumprinc_own(2))
 set_formula(ws3.cell(r3, 5), cumprinc_own(3))
@@ -732,7 +734,9 @@ r3 += 1
 # Infrastructure Loan Balance
 set_label(ws3.cell(r3, 1), "Infrastructure Loan Balance")
 set_formula(ws3.cell(r3, 2), f"={a(19)}")
-cumprinc_infra = lambda n: f"={a(19)}+CUMPRINC({a(20)}/12,{a(21)}*12,{a(19)},1,{n*12},0)"
+def cumprinc_infra(n):
+    return f"={a(19)}+CUMPRINC({a(20)}/12,{a(21)}*12,{a(19)},1,{n*12},0)"
+
 set_formula(ws3.cell(r3, 3), cumprinc_infra(1))
 set_formula(ws3.cell(r3, 4), cumprinc_infra(2))
 set_formula(ws3.cell(r3, 5), cumprinc_infra(3))
@@ -809,7 +813,7 @@ r4 += 1
 
 # FSA Microloan: rate=B17, term=B18, principal=B16
 set_label(ws4.cell(r4, 1), "Less: FSA Microloan Principal Paid")
-for col, (start, end) in zip(range(2, 6), periods):
+for col, (start, end) in zip(range(2, 6), periods, strict=False):
     set_formula(ws4.cell(r4, col),
         f"=-CUMPRINC({a(17)}/12,{a(18)}*12,{a(16)},{start},{end},0)")
 MICRO_PRINC_ROW = r4
@@ -842,7 +846,7 @@ r4 += 1
 
 # FSA Ownership Principal: rate=B14, term=B15, principal=B4*B13
 set_label(ws4.cell(r4, 1), "Less: FSA Ownership Loan Principal Paid")
-for col, (start, end) in zip(range(2, 6), periods):
+for col, (start, end) in zip(range(2, 6), periods, strict=False):
     set_formula(ws4.cell(r4, col),
         f"=-CUMPRINC({a(14)}/12,{a(15)}*12,{a(4)}*{a(13)},{start},{end},0)")
 OWNERSHIP_PRINC_ROW = r4
@@ -850,7 +854,7 @@ r4 += 1
 
 # Infrastructure Principal: rate=B20, term=B21, principal=B19
 set_label(ws4.cell(r4, 1), "Less: Infrastructure Loan Principal Paid")
-for col, (start, end) in zip(range(2, 6), periods):
+for col, (start, end) in zip(range(2, 6), periods, strict=False):
     set_formula(ws4.cell(r4, col),
         f"=-CUMPRINC({a(20)}/12,{a(21)}*12,{a(19)},{start},{end},0)")
 INFRA_PRINC_ROW = r4

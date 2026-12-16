@@ -70,6 +70,12 @@ def test_claude_model_unknown_to_langchain_is_not_capped_at_4096_tokens():
 
 @pytest.mark.unit
 def test_known_claude_model_keeps_its_profile_limit():
+    from langchain_anthropic import ChatAnthropic
+
     llm = create_llm_client(provider="anthropic", model="claude-opus-5-5",
                             api_key="placeholder").get_llm()
-    assert llm.max_tokens == 128000
+    # The installed langchain-anthropic decides the profile limit (128,000 for
+    # this model in recent releases, 4,096 in releases that predate it): a
+    # higher limit is kept, a lower one is raised to the floor.
+    profile_limit = ChatAnthropic(model="claude-opus-5-5", api_key="placeholder").max_tokens
+    assert llm.max_tokens == max(profile_limit, 32000)
