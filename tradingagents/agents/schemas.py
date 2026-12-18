@@ -365,8 +365,9 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
     """
     parts = [f"**Rating**: {decision.rating.value}", ""]
     if decision.do_not_trade:
-        reason = (decision.do_not_trade_reason or "core figures do not reconcile").strip()
-        parts += [f"**DO NOT TRADE**: {reason}", ""]
+        reason = (decision.do_not_trade_reason or "").strip() or "core figures do not reconcile"
+        # Keep the typed restriction explicit even for a one-word reason like "No".
+        parts += [f"**DO NOT TRADE**: Yes — {reason}", ""]
     parts += [
         f"**Executive Summary**: {decision.executive_summary}",
         "",
