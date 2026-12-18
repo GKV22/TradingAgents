@@ -45,9 +45,13 @@ def parse_rating(text: str, default: str = UNKNOWN_RATING) -> str:
     return default
 
 
-# Exactly the line render_pm_decision writes, with a reason that is not a "no".
-_DO_NOT_TRADE_RE = re.compile(r"^\*\*DO NOT TRADE\*\*:(?!\s*(?:no|not|none|n/a|false)\b)",
-                              re.MULTILINE | re.IGNORECASE)
+# A standalone negative answer in a legacy report is different from a
+# restriction with a reason such as "No audited figures are available".
+_DO_NOT_TRADE_RE = re.compile(
+    r"^[ \t]*(?:\*\*)?DO NOT TRADE(?:\*\*)?:(?:\*\*)?[ \t]*(.*)$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_NEGATIVE_ANSWER = re.compile(r"(?:no|not|none|n/a|false)\.?", re.IGNORECASE)
 
 
 def is_do_not_trade(text: str) -> bool:
@@ -55,4 +59,7 @@ def is_do_not_trade(text: str) -> bool:
     writes beside the rating, before the Executive Summary. Prose elsewhere that
     mentions not trading is not the flag."""
     head = (text or "").split("**Executive Summary**", 1)[0]
-    return bool(_DO_NOT_TRADE_RE.search(head))
+    return any(
+        not _NEGATIVE_ANSWER.fullmatch(match.group(1).strip().strip("*").strip())
+        for match in _DO_NOT_TRADE_RE.finditer(head)
+    )
