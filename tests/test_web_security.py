@@ -110,11 +110,11 @@ def test_policy_id_with_path_separator_is_refused_over_http(client, policy_dirs)
     assert (policy_dirs[1] / "KEEP-ME.yaml").exists()
 
 
-def test_plain_policy_id_still_approves_and_rejects(policy_dirs):
+def test_rejected_policy_cannot_be_approved(policy_dirs):
     cand, pol = policy_dirs
     assert ev.reject_candidate("GOOD-ID-1") is True
-    assert ev.approve_candidate("GOOD-ID-1") is True
-    assert yaml.safe_load((pol / "GOOD-ID-1.yaml").read_text(encoding="utf-8"))["status"] == "approved"
+    assert ev.approve_candidate("GOOD-ID-1") is False
+    assert not (pol / "GOOD-ID-1.yaml").exists()
 
 
 # ── Files outside the page folder ───────────────────────────────────────────
@@ -153,7 +153,10 @@ def test_request_for_an_unknown_host_name_is_refused():
 
 @pytest.mark.parametrize("site", ["http://127.0.0.1:7860", "http://localhost:7860", "http://[::1]:7860"])
 def test_local_host_names_are_accepted(site):
-    assert TestClient(server.app, base_url=site).get("/api/settings").status_code == 200
+    # Exercise the actual Host field, bypassing TestClient's broken IPv6 URL split.
+    response = TestClient(server.app, base_url=LOCAL).get(
+        "/api/settings", headers={"Host": site.removeprefix("http://")})
+    assert response.status_code == 200
 
 
 def test_extra_host_name_can_be_allowed(monkeypatch):
