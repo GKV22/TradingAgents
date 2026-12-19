@@ -24,6 +24,7 @@ export interface DataVendors {
 }
 
 export interface Settings {
+  local_only: boolean
   llm_provider: string
   backend_url: string | null
   quick_think_llm: string

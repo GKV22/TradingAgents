@@ -17,13 +17,14 @@ from pathlib import Path
 from markdown_it import MarkdownIt
 
 from tradingagents.agents.utils.rating import UNKNOWN_RATING
+from tradingagents.privacy import redact
 
 DEFAULT_REPORTS_DIR = Path.home() / ".tradingagents" / "reports"
 _EDGE_PATHS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 )
-_md = MarkdownIt("commonmark", {"html": False}).enable("table")
+_md = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
 
 _CSS = """
 body { font-family: Segoe UI, Arial, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem;
@@ -82,6 +83,10 @@ def status_line(decision: str | None, missing: list[str] | tuple[str, ...] = (),
         if _DECISION_SECTION not in missing:
             text += "; see the Portfolio Manager section"
         return f'<span class="status incomplete">{text}{"; " + tail if tail else ""}</span>'
+    if stopped:
+        tail = "Stopped by the user. " + tail
+    if "DO NOT TRADE" in decision or "Manual review" in decision:
+        return f'<span class="status incomplete">{esc(decision)} {tail}</span>'
     if tail:
         return (f'<span class="status incomplete">Incomplete — decision: {esc(str(decision))}; '
                 f'{tail}</span>')
@@ -104,15 +109,16 @@ def save_report(
     that are absent or empty are named in the header.
     """
     title = f"TradingAgents — {ticker} {date}"
-    present = {t for t, c in sections if (c or "").strip()}
+    present = {t for t, c in sections if (c or "").strip() and "[INCOMPLETE REPORT:" not in c.upper()}
     missing = [t for t in (expected or []) if t not in present]
     status = status_line(decision, missing=missing, problem=problem, stopped=stopped)
     minutes, seconds = divmod(int(duration_s), 60)
     body = "\n".join(
-        f"<section><h2>{html.escape(t)}</h2>\n{_md.render(c or '')}</section>" for t, c in sections
+        f"<section><h2>{html.escape(t)}</h2>\n{_md.render(redact(c or ''))}</section>" for t, c in sections
     )
     page = (
         f"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">"""
         f"<title>{html.escape(title)}</title><style>{_CSS}</style></head><body>\n"
         f"<h1>{html.escape(title)}</h1>\n"
         f"<p class=\"meta\">Generated {datetime.now():%Y-%m-%d %H:%M} · Duration {minutes}:{seconds:02d}</p>\n"

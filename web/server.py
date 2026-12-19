@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 
+from tradingagents.privacy import redact
 from web import model_list
 from web.settings import (
     _SETTINGS_PATH as _DEFAULT_SETTINGS_PATH,
@@ -27,6 +29,7 @@ from web.settings import (
     build_run_config,
     load_settings,
     save_settings,
+    validate_settings,
 )
 
 SETTINGS_PATH = _DEFAULT_SETTINGS_PATH
@@ -46,7 +49,12 @@ _NO_FRAMING = [(b"x-frame-options", b"DENY"),
 def _host_name(netloc: str) -> str:
     """``localhost:7860`` -> ``localhost``; ``[::1]:7860`` -> ``::1``."""
     try:
-        return (urlparse("//" + netloc).hostname or "").lower()
+        if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[::1\])(?::[0-9]{1,5})?", netloc):
+            return ""
+        parsed = urlparse("//" + netloc)
+        if parsed.port == 0:
+            return ""
+        return (parsed.hostname or "").lower()
     except ValueError:
         return ""
 
@@ -57,11 +65,11 @@ def _allowed_host_names() -> set[str]:
     return set(_LOCAL_HOST_NAMES) | {h.strip().lower() for h in extra.split(",") if h.strip()}
 
 
-def _origin_allowed(origin: str, host: str) -> bool:
+def _origin_allowed(origin: str, host: str, scheme: str = "http") -> bool:
     """True when ``origin`` is this server itself (or the Vite dev server in dev mode)."""
     if origin == _VITE_DEV_ORIGIN and os.getenv("TRADINGAGENTS_WEB_DEV") == "1":
         return True
-    return bool(host) and urlparse(origin).netloc == host
+    return bool(host) and origin == f"{scheme}://{host}"
 
 
 class RefuseCrossSiteWrites:
@@ -91,13 +99,16 @@ class RefuseCrossSiteWrites:
             return
         headers = Headers(scope=scope)
         host = headers.get("host", "")
-        if _host_name(host) not in _allowed_host_names():
+        peer = scope.get("client")
+        if (len(headers.getlist("host")) != 1 or _host_name(host) not in _allowed_host_names()
+                or (peer and peer[0] not in _LOCAL_HOST_NAMES and peer[0] != "testclient")):
             refusal = JSONResponse({"detail": "Unknown host name refused"}, status_code=421)
             await refusal(scope, receive, send)
             return
         if scope["method"] in _STATE_CHANGING_METHODS:
             origin = headers.get("origin")
-            if origin is not None and not _origin_allowed(origin, host):
+            if (len(headers.getlist("origin")) > 1 or
+                    (origin is not None and not _origin_allowed(origin, host, scope["scheme"]))):
                 refusal = JSONResponse({"detail": "Cross-site request refused"}, status_code=403)
                 await refusal(scope, receive, send)
                 return
@@ -110,7 +121,7 @@ class RefuseCrossSiteWrites:
         await self.inner(scope, receive, send_without_framing)
 
 
-app.add_middleware(RefuseCrossSiteWrites)
+
 
 
 # CORS for local Vite dev server — only when TRADINGAGENTS_WEB_DEV=1
@@ -122,7 +133,12 @@ if os.getenv("TRADINGAGENTS_WEB_DEV") == "1":
         allow_headers=["*"],
     )
 
+app.add_middleware(RefuseCrossSiteWrites)
+
 _analysis_running: bool = False
+_active_run_id: str | None = None
+_run_lock = threading.Lock()
+_finalizing = False
 # The running analysis's own stop signal. A new run gets a new Event, so
 # starting a run can never cancel a stop that was asked of an earlier one.
 _cancel_flag: threading.Event = threading.Event()
@@ -134,13 +150,22 @@ _executor = ThreadPoolExecutor(max_workers=1)
 
 @app.get("/api/settings")
 async def get_settings() -> dict:
-    return load_settings(SETTINGS_PATH)
+    try:
+        settings = load_settings(SETTINGS_PATH)
+        validate_settings(settings)
+        return settings
+    except (ValueError, TypeError, OSError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid saved settings. Check web_config.json.") from exc
 
 
 @app.post("/api/settings")
 async def post_settings(body: dict) -> dict:
     # Only the settings the UI knows; anything else is dropped, not stored.
     known = {k: v for k, v in body.items() if k in DEFAULT_WEB_SETTINGS}
+    try:
+        validate_settings(known)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=redact(str(exc))) from exc
     save_settings(known, SETTINGS_PATH)
     return known
 
@@ -158,7 +183,10 @@ async def refresh_models(provider: str) -> dict:
     if provider not in model_list.LISTABLE:
         raise HTTPException(status_code=400, detail=f"{provider} has no model listing")
     try:
-        return await asyncio.to_thread(model_list.refresh, provider)
+        local = build_run_config(await get_settings())["local_only"]
+        if local and provider != "ollama":
+            raise HTTPException(status_code=403, detail="Remote model listing is disabled.")
+        return await asyncio.to_thread(model_list.refresh, provider, local_only=local)
     except model_list.ModelListError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
 
@@ -167,12 +195,15 @@ async def refresh_models(provider: str) -> dict:
 
 
 @app.post("/api/stop")
-async def stop_analysis() -> dict:
-    # Only signal the run. It stays "running" until its worker has actually
-    # finished (a model call in progress cannot be interrupted), so a new run
-    # cannot start while the stopped one could still save results.
-    _cancel_flag.set()
-    return {"status": "stopping" if _analysis_running else "stopped"}
+async def stop_analysis(run_id: str | None = None) -> dict:
+    # The worker remains reserved until its current model call returns.
+    with _run_lock:
+        if not _analysis_running:
+            return {"status": "stopped"}
+        if not run_id or run_id != _active_run_id or _finalizing:
+            raise HTTPException(status_code=409, detail="This run cannot be stopped.")
+        _cancel_flag.set()
+        return {"status": "stopping", "run_id": run_id}
 
 
 # ── Analyze endpoint (SSE) ─────────────────────────────────────────────────
@@ -198,22 +229,24 @@ def _run_details(stamp: dict) -> str:
     return "\n".join(lines)
 
 
-def _score_due_outcomes(evaluator_module) -> None:
+def _score_due_outcomes(graph) -> None:
     try:
-        evaluator_module.record_due_outcomes()
-    except Exception as exc:  # noqa: BLE001 — scoring old cases must never surface as a run error
-        print(f"Due outcomes not recorded: {exc}", flush=True)
+        graph.refresh_outcomes()
+    except Exception as exc:
+        print(f"Due outcomes not recorded: {type(exc).__name__}", flush=True)
 
 
 @app.post("/api/analyze")
 async def analyze(body: dict) -> StreamingResponse:
-    global _analysis_running, _cancel_flag
+    global _analysis_running, _cancel_flag, _active_run_id, _finalizing
     if _analysis_running:
         detail = ("The stopped run is still finishing its current step; try again shortly"
                   if _cancel_flag.is_set() else "Analysis already running")
         raise HTTPException(status_code=409, detail=detail)
 
-    ticker: str = body.get("ticker", "").strip().upper()
+    if not isinstance(body.get("ticker"), str) or not isinstance(body.get("date"), str):
+        raise HTTPException(status_code=422, detail="ticker and date must be strings")
+    ticker: str = body["ticker"].strip().upper()
     date: str = body.get("date", "")
     if not ticker or not date:
         raise HTTPException(status_code=422, detail="ticker and date are required")
@@ -229,6 +262,8 @@ async def analyze(body: dict) -> StreamingResponse:
 
     try:
         parsed = date_type.fromisoformat(date)
+        if parsed.isoformat() != date:
+            raise ValueError("Use YYYY-MM-DD")
     except ValueError as err:
         raise HTTPException(status_code=422, detail=f"Invalid date format: {date}") from err
     if parsed > date_type.today():
@@ -236,146 +271,150 @@ async def analyze(body: dict) -> StreamingResponse:
             status_code=422, detail=f"Analysis date cannot be in the future ({date})"
         )
 
-    web_config = load_settings(SETTINGS_PATH)
+    web_config = await get_settings()
     run_config = build_run_config(web_config)
     analysts: list[str] = web_config.get("analysts", DEFAULT_WEB_SETTINGS["analysts"])
 
-    _analysis_running = True
-    cancel = _cancel_flag = threading.Event()
+    run_id = run_config["run_id"] = uuid4().hex
+    cancel = threading.Event()
     loop = asyncio.get_running_loop()
     expected_titles = [
         _SECTION_TITLES[_ANALYST_SECTION[a]] for a in analysts if a in _ANALYST_SECTION
     ] + [_SECTION_TITLES[k] for k in _FIXED_SECTIONS]
     queue: asyncio.Queue[dict | None] = asyncio.Queue()
 
-    def _run() -> None:
-        from cli.stats_handler import StatsCallbackHandler
-        from tradingagents.graph.trading_graph import TradingAgentsGraph
+    def emit(event: dict | None) -> None:
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(queue.put_nowait, None if event is None else {**event, "run_id": run_id})
 
+    def _run() -> None:
+        global _analysis_running, _active_run_id, _finalizing
         _emitted_sections.clear()
         _analyst_reports.clear()
-        report_sections: dict[str, tuple[str, str]] = {}  # section key -> (title, content)
-        decision = None
-        run_start = time.time()
-        saved = False
-        # Appended after the run's own sections: what the agents were given
-        # (the fact sheet) and what produced the report (code, models, rules).
-        appendix: dict[str, str] = {}
-
-        def _save_report(final_decision: str | None, problem: str | None = None) -> None:
-            """Save the PDF once per run so a page refresh never loses the report."""
-            nonlocal saved
-            if saved or not report_sections:
-                return
-            saved = True
-            try:
-                from web.report_writer import save_report
-
-                path = save_report(
-                    ticker, date, list(report_sections.values()) + list(appendix.items()),
-                    final_decision,
-                    time.time() - run_start, expected=expected_titles, problem=problem,
-                    stopped=cancel.is_set(),
-                )
-                print(f"Report saved: {path}", flush=True)
-                loop.call_soon_threadsafe(queue.put_nowait, {"type": "report_saved", "path": str(path)})
-            except Exception as exc:
-                print(f"Report not saved: {exc}", flush=True)
-
+        report_sections: dict[str, tuple[str, str]] = {}
+        run_start = time.monotonic()
+        appendix = {"Run ID": run_id}
+        state: dict = {"run_id": run_id}
+        record: dict = {}
+        graph = None
+        problem = None
+        report_status = "unavailable"
         try:
+            from cli.stats_handler import StatsCallbackHandler
+            from tradingagents.graph.trading_graph import TradingAgentsGraph
+
             stats = StatsCallbackHandler()
-            graph = TradingAgentsGraph(
-                analysts,
-                config=run_config,
-                debug=False,
-                callbacks=[stats],
-            )
-            # Start the run exactly as the CLI/propagate paths do: score earlier
-            # same-ticker decisions, then build the initial state (identity,
-            # memory-log context, sector-scoped rules, fact sheet).
-            init_state = graph.prepare_run(ticker, date)
-            stamp = graph.run_stamp()
-            if init_state.get("fact_sheet"):
-                appendix["Fact Sheet"] = init_state["fact_sheet"]
-            appendix["Run details"] = _run_details(stamp)
+            graph = TradingAgentsGraph(analysts, config=run_config, debug=False, callbacks=[stats])
+            init = graph.prepare_run(ticker, date)
+            state.update(init)
+            appendix["Run ID"] = state["run_id"]
+            if init.get("fact_sheet"):
+                appendix["Fact Sheet"] = redact(init["fact_sheet"])
+            appendix["Run details"] = redact(_run_details(init.get("run_stamp") or graph.run_stamp()))
             args = graph.propagator.get_graph_args(callbacks=[stats])
-
+            init, args = graph.prepare_stream(init, args)
             start = time.time()
-            trace: list[dict] = []
+            if not cancel.is_set():
+                from itertools import chain
 
-            for chunk in graph.graph.stream(init_state, **args):
-                if cancel.is_set():
-                    break
-                events = _translate_chunk(chunk, analysts, stats, start)
-                for ev in events:
-                    if ev.get("type") == "report_section":
-                        report_sections[ev["section"]] = (ev["title"], ev["content"])
-                    loop.call_soon_threadsafe(queue.put_nowait, ev)
-                trace.append(chunk)
-
-            if trace and not cancel.is_set():
-                # Each chunk is a per-node delta — scan all to find key fields.
-                final_trade_decision = ""
-                analyst_review_text = ""
-                for chunk in trace:
-                    if chunk.get("final_trade_decision"):
-                        final_trade_decision = chunk["final_trade_decision"]
-                    if chunk.get("analyst_review"):
-                        analyst_review_text = chunk["analyst_review"]
-
-                rating = graph.process_signal(final_trade_decision)
-                from tradingagents.agents.utils.rating import is_do_not_trade
-
-                # The report header and the page show the flag beside the rating.
-                decision = (f"{rating} — DO NOT TRADE" if is_do_not_trade(final_trade_decision)
-                            else rating)
-                # Finish exactly as the CLI/propagate paths do: state log and
-                # the decision stored for a later lesson. Chunks are full states.
-                try:
-                    graph.record_run(ticker, date, {**init_state, **trace[-1]})
-                except Exception as exc:  # never let logging break the report
-                    print(f"Run not recorded: {exc}", flush=True)
-
-                # Case file (with the pipeline's rating) and, when the critic
-                # produced a review, the evaluation log and candidate rules.
-                if final_trade_decision:
-                    run_id = f"{ticker}-{date}-{int(time.time())}"
-                    try:
-                        from web import evaluator
-
-                        record = evaluator.evaluate_run(
-                            run_id, ticker, date, analyst_review_text, final_trade_decision,
-                            rating=rating, run=stamp,
-                        )
-                        if analyst_review_text:
-                            loop.call_soon_threadsafe(queue.put_nowait, {
-                                "type": "evaluation",
-                                "verdict": record.get("overall_verdict"),
-                                "new_rules": record.get("candidates_written", 0),
-                            })
-                    except Exception as exc:  # never let evaluation failure break the stream
-                        print(f"Run evaluation not recorded: {exc}", flush=True)
-
-                _save_report(decision)
-                loop.call_soon_threadsafe(
-                    queue.put_nowait, {"type": "complete", "decision": decision}
-                )
-                # Scoring earlier cases fetches prices: only once this run's
-                # report is safely saved, and off the run's own thread.
-                from web import evaluator as _ev
-
-                threading.Thread(target=_score_due_outcomes, args=(_ev,), daemon=True).start()
+                for chunk in chain((state,) if init is None else (), graph.graph.stream(init, **args)):
+                    if cancel.is_set():
+                        break
+                    state.update(chunk)
+                    for event in _translate_chunk(chunk, analysts, stats, start):
+                        if event["type"] == "report_section":
+                            event["content"] = redact(event["content"])
+                            report_sections[event["section"]] = (event["title"], event["content"])
+                        emit(event)
+            if not cancel.is_set() and not state.get("final_trade_decision"):
+                problem = "No portfolio decision was produced."
         except Exception as exc:
-            # before the error event, so the page can show where it went
-            _save_report(decision, problem=f"{type(exc).__name__}: {exc}")
-            loop.call_soon_threadsafe(queue.put_nowait, {"type": "error", "message": str(exc)})
-        finally:
-            _save_report(decision)  # partial report if the run failed or was stopped
-            global _analysis_running
-            _analysis_running = False
-            loop.call_soon_threadsafe(queue.put_nowait, None)
+            problem = f"Analysis interrupted ({type(exc).__name__})."
+        try:
+            with _run_lock:
+                _finalizing = True
+            if graph is not None and not cancel.is_set() and state.get("final_trade_decision"):
+                if problem:
+                    state["run_error"] = problem
+                try:
+                    graph.record_run(ticker, date, state)
+                    record = state["run_record"]
+                    if record.get("run_id") != state["run_id"]:
+                        raise ValueError("Mismatched run record")
+                    if record.get("error"):
+                        problem = "Run persistence or evaluation failed."
+                except Exception as exc:
+                    record = {}
+                    problem = f"Run record unavailable ({type(exc).__name__})."
 
-    loop.run_in_executor(_executor, _run)
+            rating = record.get("rating", "Unknown")
+            eligibility = record.get("eligibility", "review")
+            if eligibility not in ("eligible", "blocked") or (problem and eligibility != "blocked"):
+                eligibility = "review"
+            reasons = [redact(str(reason)) for reason in record.get("reasons", [])]
+            if problem:
+                reasons.append(problem)
+            if record:
+                from tradingagents.reporting import committee_summary
+
+                summary = committee_summary(state)
+                heading = "Investment committee summary"
+                report_sections = {"summary": (heading, summary), **report_sections}
+                emit({"type": "report_section", "section": "summary", "title": heading, "content": summary})
+                appendix["Decision controls"] = "\n".join([f"- {r}" for r in reasons]) or "No outstanding flags"
+                emit({"type": "evaluation", "verdict": record.get("verdict") or "unknown",
+                      "new_rules": record.get("new_rules", 0)})
+            label = {"blocked": "DO NOT TRADE", "review": "Manual review required",
+                     "eligible": "Eligible for review"}[eligibility]
+            decision = f"{rating} — {label}" if record else None
+            if report_sections:
+                try:
+                    from web.report_writer import save_report
+
+                    path = save_report(
+                        ticker, date, list(report_sections.values()) + list(appendix.items()),
+                        decision, time.monotonic() - run_start, expected=expected_titles,
+                        problem=problem, stopped=cancel.is_set(),
+                    )
+                    report_status = path.suffix.lstrip(".")
+                    emit({"type": "report_saved", "path": path.name})
+                except Exception as exc:
+                    report_status = "failed"
+                    problem = f"Report save failed ({type(exc).__name__})."
+                    reasons.append(problem)
+            event_type = "stopped" if cancel.is_set() else "error" if problem else "complete"
+            emit({"type": event_type, "message": problem, "decision": decision,
+                  "rating": rating, "eligibility": eligibility, "reasons": reasons,
+                  "entry_status": record.get("entry_status", "insufficient"),
+                  "record_id": state["run_id"], "report_status": report_status, "recorded": bool(record) and not record.get("error")})
+            if record and report_status in ("pdf", "html"):
+                threading.Thread(target=_score_due_outcomes, args=(graph,), daemon=True).start()
+        except Exception as exc:
+            emit({"type": "error", "message": f"Finalization failed ({type(exc).__name__})."})
+        finally:
+            if graph is not None:
+                try:
+                    graph.finish_stream()
+                except Exception as exc:
+                    print(f"Checkpoint cleanup failed ({type(exc).__name__})", flush=True)
+            with _run_lock:
+                _analysis_running = False
+                _active_run_id = None
+                _finalizing = False
+            emit(None)
+
+    with _run_lock:
+        if _analysis_running:
+            raise HTTPException(status_code=409, detail="Analysis already running")
+        _analysis_running = True
+        _active_run_id = run_id
+        _cancel_flag = cancel
+        try:
+            loop.run_in_executor(_executor, _run)
+        except Exception as exc:
+            _analysis_running = False
+            _active_run_id = None
+            raise HTTPException(status_code=503, detail="Worker unavailable") from exc
 
     async def _generator() -> AsyncGenerator[str, None]:
         while True:
@@ -387,7 +426,7 @@ async def analyze(body: dict) -> StreamingResponse:
     return StreamingResponse(
         _generator(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={"X-Run-ID": run_id, "Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
@@ -636,6 +675,7 @@ def _translate_chunk(
     events.append(
         {
             "type": "stats",
+            "total_cost": s.get("total_cost"),
             "llm_calls": s.get("llm_calls", 0),
             "tool_calls": s.get("tool_calls", 0),
             "tokens_in": s.get("tokens_in", 0),
@@ -670,7 +710,9 @@ async def approve_policy(policy_id: str) -> dict:
 
     ok = approve_candidate(policy_id)
     if not ok:
-        raise HTTPException(status_code=404, detail=f"Candidate not found: {policy_id}")
+        if not re.fullmatch(r"[A-Z0-9-]{1,64}", policy_id):
+            raise HTTPException(status_code=404, detail="Invalid policy ID")
+        raise HTTPException(status_code=409, detail="Policy is no longer pending.")
     return {"status": "approved", "policy_id": policy_id}
 
 
@@ -680,8 +722,20 @@ async def reject_policy(policy_id: str) -> dict:
 
     ok = reject_candidate(policy_id)
     if not ok:
-        raise HTTPException(status_code=404, detail=f"Candidate not found: {policy_id}")
+        if not re.fullmatch(r"[A-Z0-9-]{1,64}", policy_id):
+            raise HTTPException(status_code=404, detail="Invalid policy ID")
+        raise HTTPException(status_code=409, detail="Policy is no longer pending.")
     return {"status": "rejected", "policy_id": policy_id}
+
+
+@app.get("/api/performance")
+def performance(days: int = 30, mode: str = "prospective"):
+    from tradingagents.evaluator import performance as summarize
+    from tradingagents.outcomes import HORIZONS
+
+    if days not in HORIZONS or mode not in ("prospective", "historical"):
+        raise HTTPException(status_code=422, detail="Unsupported sample or horizon")
+    return summarize(days, mode)
 
 
 @app.get("/api/evaluations")

@@ -29,7 +29,9 @@ def parse_audit(text):
     if len(blocks) != 1 or len(blocks[0]) > 100_000:
         return {}
     try:
+        import json
         data = yaml.load(blocks[0], Loader=_AuditLoader)
+        json.dumps(data, allow_nan=False)
         summary = data["run_summary"]
         verdict = summary["overall_verdict"]
         if verdict not in ("clean", "minor_issues", "needs_revision", "do_not_trade"):
@@ -58,6 +60,8 @@ def review(state, valuation):
         reasons.append(pm.get("do_not_trade_reason") or "Portfolio manager restriction")
     if not pm or not isinstance(pm.get("do_not_trade"), bool):
         reasons.append("Unverified free-text decision")
+    if not blocked and (pm.get("do_not_trade_reason") or "").strip():
+        reasons.append("Restriction reason conflicts with the manager flag")
     if rating not in RATINGS_5_TIER or rating != parse_rating(text):
         reasons.append("Missing or conflicting rating")
     if state.get("run_error"):

@@ -79,7 +79,13 @@ export default function Policies() {
   }, [])
 
   async function act(policyId: string, action: 'approve' | 'reject') {
-    const res = await fetch(`/api/policies/${policyId}/${action}`, { method: 'POST' })
+    const res = await fetch(`/api/policies/${encodeURIComponent(policyId)}/${action}`, { method: 'POST' })
+      .catch(() => null)
+    if (!res?.ok) {
+      setActionMsg(res?.status === 409 ? 'This rule has already changed. Review the refreshed list.' : 'Could not update rule.')
+      await load(true)
+      return
+    }
     if (res.ok) {
       setActionMsg(`${action === 'approve' ? 'Approved' : 'Rejected'}: ${policyId}`)
       setTimeout(() => setActionMsg(''), 3000)

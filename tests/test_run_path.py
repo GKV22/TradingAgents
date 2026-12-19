@@ -9,30 +9,34 @@ from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.policy_store import PolicySelection
 
 
-def test_prepare_run_scores_old_decisions_then_builds_the_state():
+def test_prepare_run_defers_scoring_until_after_report():
     g, order = MagicMock(), []
+    g.config = {}
     g._resolve_pending_entries.side_effect = lambda t: order.append("score")
     g.build_initial_state.side_effect = lambda t, d, a: order.append("state") or {"s": 1}
     assert TradingAgentsGraph.prepare_run(g, "ZS", "2026-12-14") == {"s": 1}
-    assert order == ["score", "state"]
+    assert order == ["state"]
     assert g.ticker == "ZS"
 
 
 def test_prepare_run_goes_on_when_scoring_old_decisions_fails():
     g = MagicMock()
+    g.config = {}
     g._resolve_pending_entries.side_effect = RuntimeError("price feed down")
     g.build_initial_state.return_value = {"s": 1}
     assert TradingAgentsGraph.prepare_run(g, "ZS", "2026-12-14") == {"s": 1}
 
 
-def test_record_run_keeps_logs_and_stores_the_decision():
+def test_record_run_keeps_unverified_decision_but_excludes_it_from_memory():
     g = MagicMock()
-    state = {"final_trade_decision": "**Rating**: Hold"}
+    g.config = {}
+    state = {"company_of_interest": "ZS", "trade_date": "2026-12-14", "final_trade_decision": "**Rating**: Hold"}
     TradingAgentsGraph.record_run(g, "ZS", "2026-12-14", state)
     assert g.curr_state is state
-    g._log_state.assert_called_once_with("2026-12-14", state)
-    g.memory_log.store_decision.assert_called_once_with(
-        ticker="ZS", trade_date="2026-12-14", final_trade_decision="**Rating**: Hold")
+    g._log_state.assert_called_with("2026-12-14", state)
+    assert state["run_record"]["rating"] == "Hold"
+    assert state["run_record"]["eligibility"] != "eligible"
+    g.memory_log.store_decision.assert_not_called()
 
 
 def test_record_run_without_a_decision_stores_none():

@@ -119,3 +119,16 @@ button.primary:disabled { background: #4a4f6e; cursor: not-allowed; }
 
 .save-msg { font-size: 0.85rem; color: #4ade80; }
 .err-msg { font-size: 0.85rem; color: #f87171; }
+
+.performance { display: grid; gap: 1.2rem; min-width: 0; }
+.performance .filters { display: flex; gap: 1.2rem; flex-wrap: wrap; }
+.performance p, .performance label { color: #b4c0d6; font-size: .9rem; line-height: 1.6; }
+.performance select { background: #171d2c; color: white; border: 1px solid #474e71; padding: .5rem; border-radius: .4rem; }
+.performance table { border-collapse: collapse; font-size: .85rem; width: 100%; font-variant-numeric: tabular-nums; }
+.performance th, .performance td { text-align: right; padding: .75rem .5rem; border-bottom: 1px solid #374060; }
+.performance th:first-child { text-align: left; }
+.performance thead { color: #b7bbff; }
+@media(max-width:640px) {
+  .header-inner { flex-wrap: wrap; height: auto; gap: .25rem; padding-top: .6rem; }
+  .tabs { overflow-x: auto; max-width: 100%; }
+}

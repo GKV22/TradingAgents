@@ -159,11 +159,11 @@ export default function Settings() {
 
   useEffect(() => {
     fetch('/api/settings')
-      .then((r) => r.json())
+      .then((r) => { if (!r.ok) throw new Error(); return r.json() })
       .then((d) => setSettings(d as Settings))
       .catch(() => setErr('Failed to load settings'))
     fetch('/api/models')
-      .then((r) => r.json())
+      .then((r) => { if (!r.ok) throw new Error(); return r.json() })
       .then((d) => setModelLists(d as Record<string, ModelList>))
       .catch(() => setErr('Failed to load model lists'))
   }, [])
@@ -221,6 +221,12 @@ export default function Settings() {
       {/* Per-role LLMs */}
       <section>
         <div className="section-title">Agent LLMs</div>
+        <label className="check-label">
+          <input type="checkbox" checked={settings.local_only}
+            onChange={e => setSettings({ ...settings, local_only: e.target.checked })} />
+          Local models only · select Ollama for every role. Market data still uses external providers.
+        </label>
+        <p>Reflection uses the Portfolio Manager model.</p>
         <div className="card roles-card">
           {roles.map((r) => (
             <RoleRow
