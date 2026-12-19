@@ -105,9 +105,14 @@ export default function Analysis() {
   const [savedPath, setSavedPath] = useState<string | null>(null)
   // How the run ended, for the status label and the printed header.
   const [outcome, setOutcome] = useState<{ kind: 'complete' | 'failed' | 'stopped'; decision?: string } | null>(null)
-  const abortRef = useRef<AbortController | null>(null)
+  const [runId, setRunId] = useState('')
+  const [stopping, setStopping] = useState(false)
+  const [details, setDetails] = useState<string[]>([])
+  const [recordId, setRecordId] = useState('')
+  const [entry, setEntry] = useState('')
+  const [recorded, setRecorded] = useState(false)
+  const [eligible, setEligible] = useState(false)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
   const runLabel = useRef('')
 
   const stopTimer = () => {
@@ -123,12 +128,12 @@ export default function Analysis() {
     } else if (t === 'report_section') {
       setSections(prev => {
         if (prev.some(s => s.section === ev.section)) return prev
-        setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60)
-        return [...prev, {
+        const item = {
           section: ev.section as string,
           title: ev.title as string,
           content: ev.content as string,
-        }]
+        }
+        return item.section === 'summary' ? [item, ...prev] : [...prev, item]
       })
     } else if (t === 'stats') {
       setStats(ev as unknown as Stats)
@@ -144,70 +149,73 @@ export default function Analysis() {
   const start = async () => {
     if (!ticker.trim()) { setError('Enter a ticker symbol'); return }
     const sym = ticker.trim().toUpperCase()
+    if (running) return
+    setStopping(false); setRunId(''); setRecordId(''); setEntry(''); setDetails([])
+    setRecorded(false); setEligible(false)
     setError(null); setSections([]); setStatuses({}); setStats(null)
     setEvaluation(null); setSavedPath(null); setOutcome(null)
     setDone(false); setElapsed(0); setRunning(true)
     runLabel.current = `${sym} — ${date}`
     timerRef.current = setInterval(() => setElapsed(e => e + 1), 1000)
 
-    const abort = new AbortController()
-    abortRef.current = abort
 
     try {
       const res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ticker: sym, date }),
-        signal: abort.signal,
       })
       if (!res.ok) throw new Error(await res.text() || res.statusText)
 
+      const token = res.headers.get('X-Run-ID')
+      if (!token) throw new Error('Missing run identity')
+      setRunId(token)
       const reader = res.body!.getReader()
       const decoder = new TextDecoder()
       let buf = ''
 
       while (true) {
         const { done: streamDone, value } = await reader.read()
-        if (streamDone) break
+        if (streamDone) throw new Error('Analysis stream closed without a result')
         buf += decoder.decode(value, { stream: true })
         const lines = buf.split('\n')
         buf = lines.pop() ?? ''
         for (const line of lines) {
           if (!line.startsWith('data: ')) continue
-          try {
-            const ev = JSON.parse(line.slice(6)) as Record<string, unknown>
-            handleEvent(ev)
-            if (ev.type === 'complete') {
-              setStatuses(prev => {
-                const next = { ...prev }
-                for (const k of Object.keys(next)) {
-                  if (next[k] === 'in_progress') next[k] = 'completed'
-                }
-                return next
-              })
-              setOutcome({ kind: 'complete', decision: ev.decision as string | undefined })
-              stopTimer(); setRunning(false); setDone(true); return
-            }
-            if (ev.type === 'error') {
-              // Agents that were working did not finish: leave them as they were.
-              setOutcome({ kind: 'failed' })
-              stopTimer(); setRunning(false); setDone(true); return
-            }
-          } catch { /* ignore malformed line */ }
+          const ev = JSON.parse(line.slice(6)) as Record<string, unknown>
+          if (ev.run_id !== token) throw new Error('Run identity changed')
+          handleEvent(ev)
+          if (ev.type === 'complete' || ev.type === 'error' || ev.type === 'stopped') {
+            setOutcome({ kind: ev.type === 'error' ? 'failed' : ev.type, decision: ev.decision as string | undefined })
+            setRecordId(String(ev.record_id || token))
+            setDetails(Array.isArray(ev.reasons) ? ev.reasons.map(String) : [])
+            setEntry(String(ev.entry_status || 'insufficient'))
+            setRecorded(ev.recorded === true)
+            setEligible(ev.type === 'complete' && ev.eligibility === 'eligible')
+            setDone(true)
+            return
+          }
         }
       }
     } catch (e: unknown) {
-      if ((e as Error).name !== 'AbortError') setError(String(e))
+      setError(String(e))
+      setOutcome({ kind: 'failed' })
+      setDone(true)
     } finally {
       stopTimer(); setRunning(false)
     }
   }
 
   const stop = async () => {
-    abortRef.current?.abort()
-    await fetch('/api/stop', { method: 'POST' }).catch(() => {})
-    setOutcome({ kind: 'stopped' }); setDone(true)
-    stopTimer(); setRunning(false)
+    if (!runId || stopping) return
+    setStopping(true)
+    try {
+      const response = await fetch(`/api/stop?run_id=${encodeURIComponent(runId)}`, { method: 'POST' })
+      if (!response.ok) throw new Error('Stop request was not accepted. Waiting for final status.')
+    } catch (e) {
+      setError(String(e))
+      setStopping(false)
+    }
   }
 
   const activeAgent = AGENT_PIPELINE.find(a => statuses[a] === 'in_progress')
@@ -237,7 +245,9 @@ export default function Analysis() {
           <div className="form-actions">
             {!running
               ? <button className="primary" onClick={start}>Run Analysis</button>
-              : <button className="stop-btn" onClick={stop}>Stop</button>
+              : <button className="stop-btn" onClick={stop} disabled={!runId || stopping}>
+                  {stopping ? 'Stopping…' : 'Stop'}
+                </button>
             }
             {sections.length > 0 && (
               <button className="print-btn" onClick={() => {
@@ -265,12 +275,12 @@ export default function Analysis() {
                   ? (activeAgent ? activeAgent : 'Starting…')
                   : outcome?.kind === 'failed' ? 'Failed — see the error above'
                   : outcome?.kind === 'stopped' ? 'Stopped — this report is incomplete'
-                  : `Complete — ${completedCount} agents`}
+                  : `${eligible ? 'Analysis finished' : 'Review required'} — ${completedCount} agents`}
               </span>
             </div>
             <div className="status-right">
               <span className="timer">{fmt(elapsed)}</span>
-              {stats?.total_cost != null && (
+              {stats?.total_cost == null ? <span>Cost unavailable</span> : (
                 <span className="cost">${Number(stats.total_cost).toFixed(4)}</span>
               )}
             </div>
@@ -312,6 +322,20 @@ export default function Analysis() {
         </div>
       )}
 
+      {(running || done) && (
+        <section className="card run-banner" aria-live="polite">
+          <strong>{runLabel.current}</strong>
+          <div>Run {recordId || runId || 'pending'}</div>
+          {runLabel.current !== `${ticker.trim().toUpperCase()} — ${date}` &&
+            <p className="err-msg">The inputs changed. These results still belong to {runLabel.current}.</p>}
+          <h2>{running ? 'Research in progress · no decision' :
+            outcome?.kind === 'complete' ? outcome.decision :
+            'Incomplete · manual review required'}</h2>
+          {done && <p>Entry {entry || 'unconfirmed'} · Record {recorded ? 'saved' : 'unconfirmed'}</p>}
+          {details.map((detail, i) => <p key={i}>{detail}</p>)}
+        </section>
+      )}
+
       {/* Print header — only visible when printing */}
       {sections.length > 0 && (
         <div className="print-header print-only">
@@ -334,13 +358,13 @@ export default function Analysis() {
           <div key={sec.section} className="card report-section">
             <div className="section-title">{sec.title}</div>
             <div className="section-content">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{fixMarkdown(sec.content)}</ReactMarkdown>
+              <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]}>{fixMarkdown(sec.content)}</ReactMarkdown>
             </div>
           </div>
         ))}
       </div>
 
-      <div ref={bottomRef} />
+
     </div>
   )
 }

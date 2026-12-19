@@ -1,5 +1,6 @@
 """build_initial_state wiring and web-entry ticker validation."""
 
+from datetime import date
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
@@ -26,7 +27,7 @@ def test_build_initial_state_carries_identity_memory_and_scoped_policies():
          patch("tradingagents.graph.trading_graph.build_fact_sheet",
                return_value="FACT SHEET"):
         graph = _fake_graph()
-        state = TradingAgentsGraph.build_initial_state(graph, "ZS", "2026-10-23")
+        state = TradingAgentsGraph.build_initial_state(graph, "ZS", date.today().isoformat())
 
     assert "Zscaler, Inc." in state["instrument_context"]
     assert state["past_context"] == "PAST CONTEXT"
@@ -44,7 +45,7 @@ def test_build_initial_state_unresolved_identity_passes_no_tags():
          patch("tradingagents.graph.trading_graph.select_approved_policies",
                return_value=PolicySelection()) as load, \
          patch("tradingagents.graph.trading_graph.build_fact_sheet", return_value=""):
-        TradingAgentsGraph.build_initial_state(_fake_graph(), "ZZZZ", "2026-10-23")
+        TradingAgentsGraph.build_initial_state(_fake_graph(), "ZZZZ", date.today().isoformat())
     assert load.call_args.kwargs["applies_to"] == []
 
 

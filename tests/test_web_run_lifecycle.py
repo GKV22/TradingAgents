@@ -22,6 +22,7 @@ class _FakeGraph:
     stored: list
 
     def __init__(self, analysts, config=None, debug=False, callbacks=None):
+        self.run_id = config["run_id"]
         self.memory_log = type("M", (), {
             "store_decision": lambda _s, **k: _FakeGraph.stored.append(k["ticker"])})()
         self.propagator = type("P", (), {"get_graph_args": lambda _s, callbacks=None: {}})()
@@ -30,7 +31,29 @@ class _FakeGraph:
     def prepare_run(self, ticker, date, asset_type="stock"):
         return {"fact_sheet": "## Fact sheet for AAA"}
 
+    def prepare_stream(self, state, args):
+        return state, args
+
+    def finish_stream(self):
+        pass
+
+    def refresh_outcomes(self):
+        from web import evaluator
+
+        evaluator.record_due_outcomes()
+
     def record_run(self, ticker, date, final_state):
+        from tradingagents.agents.utils.rating import is_do_not_trade
+        from web import evaluator
+
+        decision = final_state["final_trade_decision"]
+        evaluator.evaluate_run(self.run_id, ticker, date, "", decision, rating="Buy", run=self.run_stamp())
+        final_state["run_record"] = {
+            "run_id": self.run_id,
+            "rating": "Buy",
+            "eligibility": "blocked" if is_do_not_trade(decision) else "review",
+            "reasons": ["Missing sections"],
+        }
         if final_state.get("final_trade_decision"):
             _FakeGraph.stored.append(ticker)
 
@@ -90,7 +113,11 @@ def test_stopped_run_is_not_revived_by_starting_another(fake_run):
     async def scenario():
         first = await srv.analyze({"ticker": "AAA", "date": "2026-01-02"})
         await first.body_iterator.__anext__()          # the first run is streaming
-        await srv.stop_analysis()
+        with pytest.raises(HTTPException) as stale:
+            await srv.stop_analysis("wrong-run")
+        assert stale.value.status_code == 409
+        assert not srv._cancel_flag.is_set()
+        await srv.stop_analysis(first.headers["X-Run-ID"])
         # While the stopped run is still inside a model call, a new run must wait.
         with pytest.raises(HTTPException) as refused:
             await srv.analyze({"ticker": "BBB", "date": "2026-01-02"})
@@ -116,7 +143,7 @@ def test_saved_report_lists_sections_the_run_never_produced(fake_run, monkeypatc
 
     asyncio.run(scenario())
     report = fake_run[0]
-    assert report["decision"] == "Buy"
+    assert report["decision"] == "Buy — Manual review required"
     assert "News Analysis" in report["expected"]
     assert "News Analysis" not in report["titles"]
 

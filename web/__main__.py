@@ -24,16 +24,13 @@ def main() -> None:
 
     if args.dev:
         os.environ["TRADINGAGENTS_WEB_DEV"] = "1"
-    # The server answers only to this machine's own names. A specific --host is
-    # added to them; with 0.0.0.0 list the names other machines will use in
-    # TRADINGAGENTS_WEB_ALLOWED_HOSTS (comma-separated).
-    if args.host not in ("0.0.0.0", "::", ""):
-        extra = os.environ.get("TRADINGAGENTS_WEB_ALLOWED_HOSTS", "")
-        os.environ["TRADINGAGENTS_WEB_ALLOWED_HOSTS"] = ",".join(filter(None, [extra, args.host]))
+    if args.host not in ("127.0.0.1", "::1", "localhost"):
+        parser.error("This service has no login. Choose a loopback address.")
 
     import uvicorn
 
-    url = f"http://{args.host}:{args.port}"
+    host = "[::1]" if args.host == "::1" else args.host
+    url = f"http://{host}:{args.port}"
     print(f"TradingAgents Web UI -> {url}")
     if not args.dev:
         webbrowser.open(url)
@@ -43,6 +40,7 @@ def main() -> None:
         host=args.host,
         port=args.port,
         reload=False,
+        proxy_headers=False,
     )
 
 

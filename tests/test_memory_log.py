@@ -873,7 +873,7 @@ class TestLegacyRemoval:
             create_portfolio_manager(mock_llm, memory=MagicMock())
 
     def test_full_pipeline_no_regression(self, tmp_path):
-        """propagate() completes and stores the decision after the redesign."""
+        """An incomplete analysis cannot become a pending lesson or an actionable Buy."""
         import functools
 
         fake_state = {
@@ -912,10 +912,10 @@ class TestLegacyRemoval:
             TradingAgentsGraph._run_graph, mock_graph
         )
         # The shared run start/finish every entry point uses (CLI, web UI).
-        for name in ("prepare_run", "record_run"):
+        for name in ("prepare_run", "prepare_stream", "record_run"):
             setattr(mock_graph, name, functools.partial(getattr(TradingAgentsGraph, name), mock_graph))
-        TradingAgentsGraph.propagate(mock_graph, "NVDA", "2026-01-10")
-        entries = mock_graph.memory_log.load_entries()
-        assert len(entries) == 1
-        assert entries[0]["ticker"] == "NVDA"
-        assert entries[0]["pending"] is True
+        state, signal = TradingAgentsGraph.propagate(mock_graph, "NVDA", "2026-01-10")
+        assert signal == "Unknown"
+        assert state["run_record"]["rating"] == "Buy"
+        assert state["run_record"]["eligibility"] != "eligible"
+        assert not mock_graph.memory_log.load_entries()

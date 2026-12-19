@@ -95,6 +95,8 @@ Missing, poor or disputed data is not a reason to choose Hold: leave out what ca
         def render(decision):
             markdown = render_pm_decision(decision)
             decision_data.update(decision.model_dump(mode="json"))
+            if "do_not_trade" not in decision.model_fields_set:
+                decision_data.pop("do_not_trade", None)
             return markdown
 
         final_trade_decision = invoke_structured_or_freetext(
