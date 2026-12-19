@@ -27,7 +27,7 @@ def create_aggressive_debator(llm):
             """1. **Scenario table (required):** Present a concise bear/base/bull scenario table with:
    - Assumed EPS, EBITDA or revenue for each scenario (cite the basis — management guide, consensus, or your stated assumption)
    - Applied valuation multiple for each scenario and why
-   - Implied price range, showing the arithmetic (multiple × figure ± net cash, ÷ diluted shares)
+   - Implied price range, showing the arithmetic. EPS × P/E is already per share. Divide aggregate common earnings × P/E by matching diluted shares once. For enterprise multiples, multiply total EBITDA or revenue, add excess cash, subtract debt, preferred and minority claims once, then divide by diluted shares. Do not assume missing claims are zero.
    - Probability weight you assign to each scenario (must sum to 100%)"""
             if first_round
             else """1. **Scenario table:** You already presented it (see your previous arguments). Do NOT repeat it. Only state which inputs you are changing in response to the other analysts, and the new result."""
