@@ -9,6 +9,7 @@ import pytest
 
 from scripts.ibd_schema import BuyCandidate
 
+pytest.importorskip("keyring", reason="Install the ibd extra for the digest tests")
 fitz = pytest.importorskip("fitz")  # PyMuPDF — skip fitz-dependent tests if not installed
 
 
@@ -335,7 +336,8 @@ async def test_download_pdf_async_success(tmp_path, monkeypatch):
 
     mock_tab = AsyncMock()
     mock_tab.url = "https://research.investors.com/eIBD/#/"
-    mock_tab.wait_for.return_value = mock_btn
+    mock_tab.evaluate.return_value = "label_not_found"
+    mock_tab.find.side_effect = [None, mock_btn]
 
     mock_browser = AsyncMock()
     mock_browser.get.return_value = mock_tab
@@ -343,11 +345,14 @@ async def test_download_pdf_async_success(tmp_path, monkeypatch):
     with (
         patch("nodriver.start", new=AsyncMock(return_value=mock_browser)),
         patch("tempfile.mkdtemp", return_value=str(download_dir)),
+        patch("asyncio.sleep", new=AsyncMock()),
     ):
         result = await ibd_digest._download_pdf_async(headless=False)
 
     assert result.endswith(".pdf")
     assert ibd_digest._is_valid_pdf(result)
+    mock_browser.cookies.get_all.assert_not_called()
+    os.unlink(result)
 
 
 @pytest.mark.asyncio

@@ -368,6 +368,13 @@ def _structured_sentiment_llm(captured: dict, report: SentimentReport | None = N
 
 @pytest.mark.unit
 class TestSentimentAnalystAgent:
+    @pytest.fixture(autouse=True)
+    def offline_sources(self, monkeypatch):
+        from tradingagents.agents.analysts import sentiment_analyst as source
+        monkeypatch.setattr(source.get_news, "func", lambda *args: "Recorded news")
+        monkeypatch.setattr(source, "fetch_stocktwits_messages", lambda *a, **k: "Recorded sentiment")
+        monkeypatch.setattr(source, "fetch_reddit_posts", lambda *a, **k: "Recorded posts")
+
     def test_structured_path_produces_rendered_markdown(self):
         captured = {}
         report = SentimentReport(

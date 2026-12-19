@@ -20,6 +20,7 @@ import requests
 
 from tradingagents.llm_clients.api_key_env import get_api_key_env
 from tradingagents.llm_clients.model_catalog import get_known_models
+from tradingagents.privacy import validate_endpoint
 
 CACHE_PATH = Path.home() / ".tradingagents" / "model_cache.json"
 _TIMEOUT = 20
@@ -49,24 +50,39 @@ def _key(provider: str) -> str | None:
     return os.getenv(env) if env else None
 
 
-def _get(url: str, headers: dict[str, str]) -> Any:
+def _get(url: str, headers: dict[str, str], *, local: bool = False) -> Any:
     try:
-        r = requests.get(url, headers=headers, timeout=_TIMEOUT)
+        if local:
+            with requests.Session() as session:
+                session.trust_env = False
+                r = session.get(url, headers=headers, timeout=_TIMEOUT, allow_redirects=False)
+        else:
+            r = requests.get(url, headers=headers, timeout=_TIMEOUT, allow_redirects=False)
     except requests.RequestException as exc:
         raise ModelListError(f"could not reach {provider_host(url)} ({type(exc).__name__})") from None
     if r.status_code != 200:
         raise ModelListError(f"{provider_host(url)} returned HTTP {r.status_code}")
-    return r.json()
+    try:
+        data = r.json()
+    except ValueError:
+        raise ModelListError("Invalid model list response") from None
+    if not isinstance(data, dict):
+        raise ModelListError("Invalid model list response")
+    return data
 
 
 def provider_host(url: str) -> str:
     return url.split("/")[2] if "//" in url else url
 
 
-def fetch_models(provider: str) -> list[str]:
+def fetch_models(provider: str, *, local_only: bool = False) -> list[str]:
     """Ask the provider which chat models this API key can use."""
     if provider not in LISTABLE:
         raise ModelListError(f"{provider} has no model listing; use Custom")
+    try:
+        base = validate_endpoint(provider, None if provider == "ollama" else _OPENAI_STYLE.get(provider), local_only)
+    except ValueError as exc:
+        raise ModelListError(str(exc)) from None
     key = _key(provider)
     if get_api_key_env(provider) and not key:
         raise ModelListError(f"{get_api_key_env(provider)} is not set")
@@ -82,9 +98,8 @@ def fetch_models(provider: str) -> list[str]:
         ids = [m["name"].removeprefix("models/") for m in data.get("models", [])
                if "generateContent" in m.get("supportedGenerationMethods", [])]
     else:
-        base = os.getenv("OLLAMA_BASE_URL") if provider == "ollama" else None
-        base = (base or _OPENAI_STYLE[provider]).rstrip("/")
-        data = _get(f"{base}/models", {"Authorization": f"Bearer {key}"} if key else {})
+        data = _get(f"{base.rstrip('/')}/models", {"Authorization": f"Bearer {key}"} if key else {},
+                    local=provider == "ollama")
         ids = [m["id"] for m in data.get("data", [])]
 
     ids = sorted({i for i in ids if isinstance(i, str) and i and not _NOT_CHAT.search(i)})
@@ -119,8 +134,8 @@ def model_lists(path: Path = CACHE_PATH) -> dict[str, dict]:
     return out
 
 
-def refresh(provider: str, path: Path = CACHE_PATH) -> dict:
-    models = fetch_models(provider)
+def refresh(provider: str, path: Path = CACHE_PATH, *, local_only: bool = False) -> dict:
+    models = fetch_models(provider, local_only=local_only)
     cache = _load_cache(path)
     cache[provider] = {"models": models,
                        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}

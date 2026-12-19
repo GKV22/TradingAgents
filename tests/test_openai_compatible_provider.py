@@ -48,6 +48,7 @@ def test_keyless_local_uses_placeholder_and_chat_completions(monkeypatch):
 @pytest.mark.unit
 def test_optional_key_from_env(monkeypatch):
     monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "sk-relay-123")
+    monkeypatch.setenv("TRADINGAGENTS_TRUSTED_OPENAI_COMPATIBLE_URL", "https://relay.example/v1")
     llm = create_llm_client(
         provider="openai_compatible", model="m", base_url="https://relay.example/v1"
     ).get_llm()

@@ -116,21 +116,21 @@ def _resolve_series_id(indicator: str) -> str:
 
 
 def _request(path: str, params: dict) -> dict:
-    """GET a FRED endpoint, surfacing FRED's JSON error body on a bad request."""
+    """FRED requires a query key. Never propagate its URL, response body or exception."""
     api_params = {**params, "api_key": get_api_key(), "file_type": "json"}
-    response = requests.get(
-        f"{FRED_API_BASE}/{path}", params=api_params, timeout=REQUEST_TIMEOUT
-    )
-    # FRED returns 400 with a JSON {"error_message": ...} for unknown series IDs
-    # or malformed params; turn that into a clear, actionable error.
-    if response.status_code == 400:
-        try:
-            message = response.json().get("error_message", response.text)
-        except ValueError:
-            message = response.text
-        raise ValueError(f"FRED request failed: {message}")
-    response.raise_for_status()
-    return response.json()
+    try:
+        response = requests.get(
+            f"{FRED_API_BASE}/{path}", params=api_params, timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"FRED request failed (HTTP {response.status_code})")
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        raise RuntimeError("FRED request failed or returned invalid JSON") from None
+    if not isinstance(payload, dict):
+        raise RuntimeError("Invalid FRED response structure")
+    return payload
 
 
 def get_macro_data(

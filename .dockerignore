@@ -1,15 +1,8 @@
-.git
-.venv
-.env
-.claude
-.idea
-.vscode
-.DS_Store
-__pycache__
-*.egg-info
-build
-dist
-results
-eval_results
-Dockerfile
-docker-compose.yml
+# Default deny. In particular keep credentials, run history and browser profiles out.
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!tradingagents/**/*.py
+!cli/**/*.py
+!cli/static/welcome.txt

@@ -58,6 +58,10 @@ You have access to the complete analysis pipeline output:
 === RESEARCH DEBATE (Bull vs Bear) ===
 {investment_debate}
 
+=== RESEARCH MANAGER AND TRADER PLANS ===
+{state.get("investment_plan", "")}
+{state.get("trader_investment_plan", "")}
+
 === RISK DEBATE (Aggressive / Conservative / Neutral) ===
 {risk_debate}
 
@@ -82,7 +86,7 @@ The instrument context above contains a **Fact sheet** built in code (decision p
 - Net cash / net debt = cash + short-term investments − borrowings, on the fact sheet's basis: where the fact sheet lists lease obligations separately, lease obligations are not borrowings and are not subtracted (state the sign explicitly)
 - Margins, growth rates, and ratios (e.g. FCF margin, SBC as % of FCF, deferred revenue / revenue)
 - Share-count changes: only compare like with like (period-end vs period-end, or weighted-average vs weighted-average)
-- Scenario prices: (multiple × revenue or earnings ± net cash) ÷ diluted shares, and any probability-weighted value
+- Scenario prices: EPS × P/E already gives a per-share price. Divide aggregate common earnings × P/E by matching diluted shares once. For enterprise multiples on revenue or EBITDA add excess cash and subtract debt, preferred and minority claims once before dividing by diluted shares. Verify periods, units, currencies, sources, probabilities and weighted value.
 - Figures attributed to peers or to prior periods that do not appear in any analyst report (flag as fabricated)
 List each mismatch above 2% as: claimed value (agent) → recomputed value → inputs used. Record each as an `arithmetic_inconsistency` error.
 
@@ -154,8 +158,14 @@ List every error found. Only set `reusable_rule: true` if the correction is a ge
 
 {NO_EXTERNAL_TOOLS}{get_language_instruction()}"""
 
-        response = llm.invoke(prompt)
-        review = response.content if hasattr(response, "content") else str(response)
+        try:
+            response = llm.invoke(prompt)
+            review = getattr(response, "content", response)
+            if not isinstance(review, str) or not review.strip():
+                raise ValueError("empty critic output")
+        except Exception as exc:
+            # Keep the PM output even when the last model fails.
+            return {"analyst_review": "", "critic_error": type(exc).__name__}
 
         return {"analyst_review": review}
 
