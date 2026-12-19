@@ -12,8 +12,7 @@ Look-ahead rules:
 - The yfinance balance sheet is read at the latest period publicly filed by the
   trade date (from EDGAR), or with a 45-day filing lag if EDGAR is unavailable.
 - Analyst consensus, price targets, short interest and ownership are "as of
-  now" in yfinance, so they are included only when the trade date is within a
-  week of today.
+  now" in yfinance, so they are included only when the trade date is today. Historical requests omit all undated vendor statements.
 
 Every section is best-effort: a failure becomes a line under "Data gaps"
 rather than an exception, so the fact sheet can never block a run.
@@ -22,6 +21,7 @@ rather than an exception, so the fact sheet can never block a run.
 from __future__ import annotations
 
 import logging
+import math
 import numbers
 import re
 from datetime import date, datetime, timedelta
@@ -30,7 +30,7 @@ import pandas as pd
 import yfinance as yf
 from stockstats import wrap
 
-from . import sec_edgar
+from . import financial_measures as fm, sec_edgar
 from .market_data_validator import _verified_rows
 from .stockstats_utils import history_too_short, yf_retry
 from .symbol_utils import normalize_symbol
@@ -87,7 +87,7 @@ def _pct(v) -> str:
 
 def _num(v):
     """A finite real number as float (numpy scalars included), else None."""
-    if isinstance(v, bool) or not isinstance(v, numbers.Real) or pd.isna(v):
+    if isinstance(v, bool) or not isinstance(v, numbers.Real) or not math.isfinite(v):
         return None
     return float(v)
 
@@ -131,21 +131,26 @@ class _Sheet:
         self.lines.append(f"- {text}")
 
 
-def _price_section(sheet: _Sheet, symbol: str, trade_date: str) -> dict:
+def _price_section(sheet: _Sheet, symbol: str, trade_date: str, currency=None, benchmark=None) -> dict:
     df = _verified_rows(symbol, trade_date)
     last = df.iloc[-1]
     year = df[df["Date"] > last["Date"] - pd.Timedelta(days=365)]
     price = float(last["Close"])
+    unit = "$" if currency == "USD" else (currency or "quote units") + " "
     sheet.section("Price (decision price — use this everywhere)")
-    sheet.add(f"Decision price: **${price:.2f}**, close on {last['Date']:%Y-%m-%d} "
+    sheet.add(f"Decision price: **{unit}{price:.2f}**, close on {last['Date']:%Y-%m-%d} "
               "(latest complete session on or before the trade date)")
     sheet.add("All prices here and in the price tools are adjusted for splits and dividends, "
               "so an older close can differ slightly from the price quoted on that day")
-    sheet.add(f"52-week range (closes up to that date): ${year['Close'].min():.2f} – "
+    sheet.add(f"52-week range (closes up to that date): {unit}{year['Close'].min():.2f} – "
               f"${year['Close'].max():.2f}; price is "
               f"{(price / year['Close'].max() - 1) * 100:+.1f}% vs the 52-week high")
-    _technicals(sheet, df, price)
-    return {"price": price}
+    _technicals(sheet, df, price, unit)
+    bars = df[["Date", "Close", "High", "Low"]].tail(253).copy()
+    risk = fm.risk(bars, benchmark)
+    bars["Date"] = bars["Date"].dt.strftime("%Y-%m-%d")
+    return {"price": price, "price_date": last["Date"].date().isoformat(),
+            "bars": bars.to_dict("records"), "risk": risk}
 
 
 _TECHNICALS = (
@@ -157,7 +162,7 @@ _TECHNICALS = (
 )
 
 
-def _technicals(sheet: _Sheet, df: pd.DataFrame, price: float):
+def _technicals(sheet: _Sheet, df: pd.DataFrame, price: float, unit="$"):
     """Key levels on the decision-price row, computed like the market snapshot."""
     stock = wrap(df.copy())
     parts = []
@@ -173,22 +178,22 @@ def _technicals(sheet: _Sheet, df: pd.DataFrame, price: float):
         if column == "rsi":
             parts.append(f"{label} {value:.1f}")
         elif column == "atr":
-            parts.append(f"{label} ${value:.2f} ({value / price * 100:.1f}% of price)")
+            parts.append(f"{label} {unit}{value:.2f} ({value / price * 100:.1f}% of price)")
         else:
-            parts.append(f"{label} ${value:.2f} (price {(price / value - 1) * 100:+.1f}%)")
+            parts.append(f"{label} {unit}{value:.2f} (price {(price / value - 1) * 100:+.1f}%)")
     if parts:
         sheet.add("Technical levels on that close: " + "; ".join(parts))
 
 
 def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date | None,
-                     price: float | None, sic=None) -> dict:
+                     price: float | None, sic=None, info=None) -> dict:
     bs = yf_retry(lambda: ticker_obj.quarterly_balance_sheet)
     inc = yf_retry(lambda: ticker_obj.quarterly_income_stmt)
     if bs is None or bs.empty:
         sheet.gaps.append("no quarterly balance sheet from the price vendor (funds and trusts "
                           "have none): net cash, share count and market cap not computed")
         return {}
-    info = yf_retry(lambda: ticker_obj.info) or {}
+    info = info if info is not None else (yf_retry(lambda: ticker_obj.info) or {})
     if not info.get("financialCurrency"):
         # A partial vendor summary: never assume dollars (TSM's TWD figures
         # were once printed as dollars this way).
@@ -223,6 +228,8 @@ def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date 
     shares_issued = _row(bs, ("Ordinary Shares Number",), col)
     diluted = _row(inc, ("Diluted Average Shares",), col) if inc is not None and col in inc.columns else None
     implied = _num(info.get("impliedSharesOutstanding")) or _num(info.get("sharesOutstanding"))
+    if shares_issued is not None and shares_issued <= 0:
+        shares_issued = None
     if shares_issued and not implied:
         sheet.gaps.append("the balance-sheet share count could not be checked against the shares "
                           "behind the quoted price (the vendor gave none), so share count, market "
@@ -270,6 +277,11 @@ def _balance_section(sheet: _Sheet, ticker_obj, as_of: date, filed_period: date 
         sheet.add(f"Shares outstanding: {shares_issued / 1e6:,.1f}M"
                   + (f"; diluted weighted-average (quarter): {diluted / 1e6:,.1f}M" if diluted else ""))
     out = {"net_cash": net_cash, "shares": shares_issued, "balance_period": period}
+    out.update(diluted_shares=diluted, debt=debt, cash=cash, investments=sti, leases=leases,
+               preferred=_row(bs, ("Preferred Stock",), col),
+               minority=_row(bs, ("Minority Interest",), col),
+               tangible_book=_row(bs, ("Tangible Book Value",), col),
+               implied_shares=implied, stale=stale)
     if inc is not None and "Total Revenue" in inc.index:
         out["vendor_revenue"] = {pd.Timestamp(c).date(): v for c in inc.columns
                                  if (v := _num(inc.at["Total Revenue", c])) is not None}
@@ -317,6 +329,7 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
 
     all_quarters = snap.get("quarters") or []
     if _revenue_disagrees(sheet, all_quarters, vendor_revenue or {}):
+        sheet.revenue_conflict = True
         all_quarters = []
     quarters = all_quarters[-5:]
     if quarters and (as_of - quarters[-1]["end"]).days > 200:
@@ -343,7 +356,7 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
                       "billing is often seasonal.")
         last4 = quarters[-4:]
         ttm = None
-        if len(last4) == 4 and (last4[-1]["end"] - last4[0]["start"]).days <= 380:
+        if sec_edgar.valid_year([(q["start"], q["end"]) for q in last4]):
             ttm = sum(q["revenue"] for q in last4)
         elif len(last4) == 4:
             sheet.gaps.append("TTM revenue not computed: the four latest quarters in SEC XBRL are "
@@ -374,7 +387,7 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
                           f"is for the period ended {eps['end']}, too old to use")
     else:
         sign = "-" if eps["eps"] < 0 else ""
-        sheet.add(f"Trailing-12-month GAAP diluted EPS (to {eps['end']}): {sign}${abs(eps['eps']):.2f} "
+        sheet.add(f"Trailing-12-month EPS proxy, not reported diluted EPS (to {eps['end']}): {sign}${abs(eps['eps']):.2f} "
                   f"(TTM GAAP net income {_m(eps['net_income'])} ÷ "
                   f"{eps['diluted_shares'] / 1e6:,.1f}M diluted weighted-average shares)")
 
@@ -391,7 +404,9 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
                   "include this period yet.")
 
     fcf = snap.get("fcf")
-    if fcf:
+    if fcf and (as_of - fcf["end"]).days > 200:
+        sheet.gaps.append("free cash flow withheld because the filing is stale")
+    elif fcf:
         parts = " + ".join(f"{k} {_m(v)}" for k, v in (fcf.get("capex_parts") or {}).items())
         sheet.add(f"Trailing-12-month free cash flow (to {fcf['end']}): **{_m(fcf['fcf'])}** = "
                   f"operating cash flow {_m(fcf['ocf'])} − capital expenditure {_m(fcf['capex'])}"
@@ -487,8 +502,8 @@ def _guidance_section(sheet: _Sheet, release: dict | None):
         return
     unchecked = release.get("unchecked_8ks")
     if unchecked:
-        sheet.gaps.append(f"{unchecked} newer 8-K filing(s) could not be opened to check whether "
-                          "they are earnings releases (a lookup failure in this tool)"
+        sheet.gaps.append(f"{unchecked} newer 8-K filing(s) were not checked to establish whether "
+                          "they are earnings releases (request limit or lookup failure)"
                           + (", so the release quoted below may not be the latest"
                              if release.get("filed") else "; treat guidance as unknown"))
     if not release.get("filed"):
@@ -501,7 +516,7 @@ def _guidance_section(sheet: _Sheet, release: dict | None):
             "in this tool; treat guidance as unknown, not as management silence or a negative "
             "signal")
         return
-    sheet.section("Latest earnings release (8-K Exhibit 99.1)")
+    sheet.section("Latest verified earnings release (8-K Exhibit 99.1)")
     sheet.add(f"Filed {release['filed']}: {release.get('url')}")
     quoted = []
     if release.get("headline"):
@@ -530,14 +545,18 @@ def _guidance_section(sheet: _Sheet, release: dict | None):
         ]
 
 
-def _consensus_section(sheet: _Sheet, ticker_obj, trade_date: str, price: float | None):
+def _consensus_section(sheet: _Sheet, ticker_obj, trade_date: str, price: float | None, info):
     sheet.section("Analyst consensus and positioning (yfinance, as of today)")
     cal = _earnings_calendar_section(ticker_obj, trade_date)
     for line in cal.splitlines():
         if line.startswith("Next Earnings Date"):
             sheet.add(line.strip())
-    rev = yf_retry(lambda: ticker_obj.revenue_estimate)
-    eps = yf_retry(lambda: ticker_obj.earnings_estimate)
+    rev = eps = None
+    if info.get("consensusCurrency") == "USD" and info.get("financialCurrency") == "USD":
+        rev = yf_retry(lambda: ticker_obj.revenue_estimate)
+        eps = yf_retry(lambda: ticker_obj.earnings_estimate)
+    else:
+        sheet.gaps.append("consensus amounts omitted because an independent USD estimate currency is unavailable")
     for frame, label, money in ((rev, "Revenue", True), (eps, "EPS", False)):
         if frame is not None and not frame.empty:
             for period, row in frame.iterrows():
@@ -578,7 +597,6 @@ def _consensus_section(sheet: _Sheet, ticker_obj, trade_date: str, price: float 
                  for q, r in hist.iterrows() if _num(r.get("surprisePercent")) is not None]
         if beats:
             sheet.add("EPS surprise vs consensus (recent quarters): " + "; ".join(beats))
-    info = yf_retry(lambda: ticker_obj.info) or {}
     spf, ratio = _num(info.get("shortPercentOfFloat")), _num(info.get("shortRatio"))
     if spf is not None:
         sheet.add(f"Short interest: {spf * 100:.1f}% of float"
@@ -588,24 +606,44 @@ def _consensus_section(sheet: _Sheet, ticker_obj, trade_date: str, price: float 
         sheet.add(f"Institutional ownership: {inst * 100:.1f}% of shares")
 
 
-def build_fact_sheet(ticker: str, trade_date: str, asset_type: str = "stock") -> str:
+def _vendor_available(as_of):
+    """Only an immutable dated replay may replace this live vendor check."""
+    return as_of == date.today()
+
+
+def build_fact_sheet(ticker: str, trade_date: str, asset_type: str = "stock", *,
+                     facts: dict | None = None, benchmark: pd.DataFrame | None = None) -> str:
     """Render the run's fact sheet as markdown. Never raises."""
     sheet = _Sheet()
+    if facts is not None:
+        facts.clear()
+        facts.update(ticker=ticker, as_of=str(trade_date), blocked=True, gaps=sheet.gaps)
     symbol = normalize_symbol(ticker)
     try:
         as_of = datetime.strptime(str(trade_date), "%Y-%m-%d").date()
     except ValueError:
         return ""
-    ctx: dict = {}
-
+    ctx, info, snap, ticker_obj = {}, {}, None, None
+    if as_of > date.today() and not _vendor_available(as_of):
+        sheet.gaps.append("future analysis date")
+        return "### Data gaps\n- future analysis date"
+    if _vendor_available(as_of):
+        try:
+            ticker_obj = yf.Ticker(symbol)
+            info = yf_retry(lambda: ticker_obj.info) or {}
+        except Exception as exc:
+            sheet.gaps.append(f"vendor metadata unavailable ({type(exc).__name__})")
+    currency = str(info.get("currency") or "")
+    if not re.fullmatch("[A-Z]{3}", currency):
+        currency = None
+    if currency != "USD":
+        sheet.gaps.append("quote currency is not verified USD, so USD multiples are withheld")
     try:
-        ctx.update(_price_section(sheet, symbol, str(trade_date)))
+        ctx.update(_price_section(sheet, symbol, str(trade_date), currency, benchmark))
     except Exception as exc:  # noqa: BLE001
         sheet.gaps.append(f"decision price unavailable ({type(exc).__name__})")
 
     if asset_type == "stock":
-        ticker_obj = yf.Ticker(symbol)
-        snap = None
         try:
             snap = sec_edgar.get_company_snapshot(ticker, as_of)
             if snap is None:
@@ -617,12 +655,16 @@ def build_fact_sheet(ticker: str, trade_date: str, asset_type: str = "stock") ->
             sheet.gaps.append(f"SEC EDGAR unavailable ({type(exc).__name__})")
 
         filed_period = (snap or {}).get("latest_filing", {}) or {}
-        try:
-            ctx.update(_balance_section(sheet, ticker_obj, as_of,
-                                        filed_period.get("period_end"), ctx.get("price"),
-                                        sic=(snap or {}).get("sic")))
-        except Exception as exc:  # noqa: BLE001
-            sheet.gaps.append(f"balance sheet unavailable ({type(exc).__name__})")
+        if ticker_obj is not None:
+            try:
+                ctx.update(_balance_section(sheet, ticker_obj, as_of,
+                                            filed_period.get("period_end"),
+                                            ctx.get("price") if currency == "USD" else None,
+                                            sic=(snap or {}).get("sic"), info=info))
+            except Exception as exc:
+                sheet.gaps.append(f"balance sheet unavailable ({type(exc).__name__})")
+        else:
+            sheet.gaps.append("undated vendor balance sheet omitted")
 
         if snap:
             try:
@@ -633,15 +675,21 @@ def build_fact_sheet(ticker: str, trade_date: str, asset_type: str = "stock") ->
                 sheet.gaps.append(f"SEC section failed ({type(exc).__name__})")
 
         live = abs((date.today() - as_of).days) <= _LIVE_WINDOW_DAYS
-        if live:
+        if live and currency == "USD" and ticker_obj is not None:
             try:
-                _consensus_section(sheet, ticker_obj, str(trade_date), ctx.get("price"))
+                _consensus_section(sheet, ticker_obj, str(trade_date), ctx.get("price"), info)
             except Exception as exc:  # noqa: BLE001
                 sheet.gaps.append(f"consensus data unavailable ({type(exc).__name__})")
         else:
             sheet.gaps.append("analyst consensus, targets, short interest and ownership omitted: "
                               "historical run, and these feeds are as-of-today only")
 
+    try:
+        _financial_summary(sheet, facts, ctx, info, snap or {}, as_of, currency)
+    except Exception as exc:
+        sheet.gaps.append(f"financial reconciliation unavailable ({type(exc).__name__})")
+        if facts is not None:
+            facts["blocked"] = True
     header = [
         f"## Fact sheet for {ticker} as of {trade_date}",
         "Built in code from market data, SEC filings and analyst feeds — not by an agent. "
@@ -654,3 +702,91 @@ def build_fact_sheet(ticker: str, trade_date: str, asset_type: str = "stock") ->
     ]
     footer = ["", "### Data gaps", *(f"- {g}" for g in sheet.gaps)] if sheet.gaps else []
     return "\n".join(header + sheet.lines + footer)
+
+
+def _financial_summary(sheet, facts, ctx, info, snap, as_of, currency):
+    """Collect dated machine inputs separately from the human-readable report."""
+    end = (snap.get("latest_filing") or {}).get("period_end")
+    financial = _funded_by_liabilities(snap.get("sic"), str(info.get("industry") or ""))
+    frozen = snap.get("financial_inputs", {})
+    metrics = fm.calculate(frozen, as_of, end, financial)
+    reasons = []
+    if getattr(sheet, "revenue_conflict", False):
+        for key in ("revenue", "revenue_growth", "gross_margin", "operating_margin"):
+            metrics.pop(key, None)
+        reasons.append("disputed revenue")
+    if not metrics or end is None or ctx.get("stale"):
+        reasons.append("missing, stale or nonconsecutive reporting periods")
+    shares = ctx.get("shares")
+    price = ctx.get("price")
+    if not price or currency != "USD" or info.get("financialCurrency") != "USD":
+        reasons.append("unverified price or incompatible quote and statement units")
+    if not shares or not ctx.get("implied_shares") or abs(shares / ctx["implied_shares"] - 1) > .10:
+        reasons.append("ordinary share basis unresolved")
+    if end and ctx.get("balance_period") and abs((end - ctx["balance_period"]).days) > 31:
+        reasons.append("inconsistent balance sheet date")
+    split = _num(info.get("lastSplitDate"))
+    if split is not None and end and datetime.utcfromtimestamp(split).date() > end:
+        reasons.append("post-period share split requires restatement")
+    eps = snap.get("ttm_eps") or {}
+    vendor_eps = _num(info.get("trailingEps"))
+    diluted = eps.get("diluted_shares")
+    if (eps and eps["end"] == end and diluted >= 1e6 and shares
+            and abs(diluted / shares - 1) <= .10 and vendor_eps is not None
+            and math.isclose(eps["eps"], vendor_eps, rel_tol=.01, abs_tol=.01)):
+        metrics["eps"] = eps["eps"]
+    else:
+        diluted = None
+        sheet.gaps.append("EPS proxy lacks matching vendor EPS and share basis. Trailing P/E withheld.")
+        if eps and vendor_eps is not None:
+            reasons.append("earnings or share count conflict")
+    if info.get("consensusCurrency") == "USD" and currency == "USD":
+        metrics["forward_eps"] = _num(info.get("forwardEps"))
+    if ctx.get("net_cash") is not None and ctx.get("investments") is not None:
+        metrics["net_debt"] = -ctx["net_cash"]
+        metrics["net_leverage"] = fm.ratio(metrics["net_debt"], metrics.get("ebitda"))
+    if not reasons:
+        metrics["trailing_pe_proxy"] = fm.ratio(price, metrics.get("eps"))
+        metrics["forward_pe"] = fm.ratio(price, metrics.get("forward_eps"))
+        metrics["fcf_yield"] = fm.ratio(metrics.get("fcf"), price * shares)
+        metrics["tangible_book"] = ctx.get("tangible_book")
+        metrics["dividend_per_share"] = _num(info.get("trailingAnnualDividendRate"))
+        if not split or (end and datetime.utcfromtimestamp(split).date() < end - timedelta(days=371)):
+            metrics["dilution"] = metrics.get("share_change_unadjusted")
+    metrics.update(ctx.get("risk", {}))
+    if reasons:
+        sheet.gaps.append("Valuation blocked by " + ", ".join(reasons))
+    ratios = ("gross_margin", "operating_margin", "revenue_growth", "earnings_growth", "roe",
+              "roic", "fcf_conversion", "fcf_yield", "dilution", "volatility", "max_drawdown")
+    multiples = ("current_ratio", "interest_coverage", "net_leverage", "trailing_pe_proxy", "forward_pe", "beta")
+    amounts = ("ebitda", "accruals", "dividends")
+    available = [f"{key.replace('_', ' ')} {_pct(metrics[key])}" for key in ratios
+                 if metrics.get(key) is not None]
+    available += [f"{key.replace('_', ' ')} {metrics[key]:.2f}x" for key in multiples
+                  if metrics.get(key) is not None]
+    available += [f"{key.replace('_', ' ')} {_m(metrics[key])}" for key in amounts
+                  if metrics.get(key) is not None]
+    if available:
+        sheet.section("Calculated measures (SEC TTM where available, market risk over 252 sessions)")
+        sheet.add("; ".join(available))
+    missing = [k.replace("_", " ") for k in (*ratios, *multiples, *amounts) if metrics.get(k) is None]
+    if missing:
+        sheet.gaps.append("Insufficient matching inputs or inapplicable measures: " + ", ".join(missing))
+    if facts is None:
+        return
+    vendor = {k: ctx.get(k) for k in ("cash", "debt", "leases", "investments", "shares", "implied_shares",
+                                       "preferred", "minority", "tangible_book", "diluted_shares")}
+    vendor.update(period_end=str(ctx.get("balance_period") or ""), financial_currency=info.get("financialCurrency"),
+                  quote_currency=currency, consensus_currency=info.get("consensusCurrency"),
+                  trailing_eps=vendor_eps, last_split=split, forward_eps=metrics.get("forward_eps"),
+                  dividend_per_share=metrics.get("dividend_per_share"),
+                  revenue={d.isoformat(): v for d, v in ctx.get("vendor_revenue", {}).items()})
+    facts.update(price=price, price_date=ctx.get("price_date"), currency=currency, sic=snap.get("sic"),
+                 sector=_clean_inline(info.get("sector")), industry=_clean_inline(info.get("industry")),
+                 shares=shares, diluted_shares=diluted, ev=ctx.get("ev"), net_cash=ctx.get("net_cash"),
+                 debt=ctx.get("debt"), preferred=ctx.get("preferred"), minority=ctx.get("minority"),
+                 period_end=end.isoformat() if end else None, metrics=metrics, blocked=bool(reasons),
+                 reasons=reasons, sources={"SEC US-GAAP": frozen, "SEC CIK": snap.get("cik"),
+                 "Yahoo Finance": vendor, "adjusted_prices": ctx.get("bars", []),
+                 "observed_at": datetime.now().astimezone().isoformat(), "scale": 1,
+                 "share_basis": "ordinary outstanding, diluted weighted-average for EPS proxy"})

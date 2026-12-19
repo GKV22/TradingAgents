@@ -51,7 +51,7 @@ _DO_NOT_TRADE_RE = re.compile(
     r"^[ \t]*(?:\*\*)?DO NOT TRADE(?:\*\*)?:(?:\*\*)?[ \t]*(.*)$",
     re.MULTILINE | re.IGNORECASE,
 )
-_NEGATIVE_ANSWER = re.compile(r"(?:no|not|none|n/a|false)\.?", re.IGNORECASE)
+_NEGATIVE_ANSWER = re.compile(r"(?:(?:no|false)(?:\s+[–—-]\s+.+)?|not|none|n/a)\.?", re.IGNORECASE)
 
 
 def is_do_not_trade(text: str) -> bool:

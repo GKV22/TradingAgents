@@ -60,6 +60,7 @@ class _RecordedTicker:
 
 def _replay(monkeypatch, tmp_path, fixture: dict) -> str:
     sec = fixture["sec"]
+    monkeypatch.setattr(fs, "_vendor_available", lambda d: d.isoformat() == fixture["trade_date"])
 
     def fetch(url):
         if url not in sec:
