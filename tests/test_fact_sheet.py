@@ -35,7 +35,7 @@ class _FakeTicker:
              "sell": [np.int64(0)], "strongSell": [np.int64(0)]})
         self.upgrades_downgrades = pd.DataFrame()
         self.earnings_history = pd.DataFrame()
-        self.info = {"shortPercentOfFloat": 0.054, "shortRatio": 1.5,
+        self.info = {"currency": "USD", "consensusCurrency": "USD", "shortPercentOfFloat": 0.054, "shortRatio": 1.5,
                      "financialCurrency": "USD", "sharesOutstanding": 163.055e6}
 
 
@@ -64,6 +64,8 @@ SNAP = {
 
 @pytest.fixture
 def patched(monkeypatch):
+    # Frozen dated statements stand in for current-only vendor feeds.
+    monkeypatch.setattr(fs, "_vendor_available", lambda d: True)
     monkeypatch.setattr(fs, "_verified_rows", lambda s, d: _rows())
     monkeypatch.setattr(fs.yf, "Ticker", _FakeTicker)
     monkeypatch.setattr(fs, "yf_retry", lambda fn: fn())
@@ -154,7 +156,7 @@ def test_billings_eps_and_technicals(patched):
     # Q4 FY26: 898.2 + (2925.8 - 2477.2) = 1346.8; Q4 FY25: 719.2 + (2470 - 1900) = 1289.2
     assert "| 2026-07-31 | $2,925.8M | $448.6M | $1,346.8M | +4.5% |" in out
     assert "Calculated billings = quarter revenue + change in deferred revenue" in out
-    assert "Trailing-12-month GAAP diluted EPS (to 2026-07-31): -$0.39" in out
+    assert "Trailing-12-month EPS proxy, not reported diluted EPS (to 2026-07-31): -$0.39" in out
     assert "Technical levels on that close: 10-day EMA $" in out
     assert "ATR (14-day) $" in out and "RSI (14-day)" in out
 
@@ -419,7 +421,7 @@ def _with_ticker(monkeypatch, **attrs):
         def __init__(self, *a):
             super().__init__(*a)
             for k, v in attrs.items():
-                setattr(self, k, v)
+                setattr(self, k, {"currency": "USD", **v} if k == "info" else v)
     monkeypatch.setattr(fs.yf, "Ticker", Ticker)
 
 

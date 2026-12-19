@@ -19,6 +19,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -206,7 +207,8 @@ def _entries(facts: dict, concept: str, as_of: date, unit: str = "USD") -> list[
     best: dict[tuple, dict] = {}
     for e in raw:
         filed, end = _d(e.get("filed")), _d(e.get("end"))
-        if not filed or not end or filed > as_of or not isinstance(e.get("val"), (int, float)):
+        if (not filed or not end or end > filed or filed > as_of
+                or type(e.get("val")) not in (int, float) or not math.isfinite(e["val"])):
             continue
         key = (e.get("start"), e.get("end"))
         if key not in best or _d(best[key]["filed"]) < filed:
@@ -225,6 +227,16 @@ def _instants(facts: dict, concept: str, as_of: date) -> dict[date, float]:
         for e in _entries(facts, concept, as_of)
         if not e.get("start")
     }
+
+
+def valid_year(periods: list[tuple[date, date]]) -> bool:
+    """Four calendar or 52/53-week quarters in order, with no gaps or overlaps."""
+    return (
+        len(periods) == 4
+        and all(80 <= (end - start).days + 1 <= 119 for start, end in periods)
+        and all((b[0] - a[1]).days == 1 for a, b in zip(periods, periods[1:], strict=False))
+        and 364 <= (periods[-1][1] - periods[0][0]).days + 1 <= 371
+    )
 
 
 def quarterly_flow(facts: dict, concepts: tuple[str, ...], as_of: date,
@@ -249,7 +261,7 @@ def quarterly_flow(facts: dict, concepts: tuple[str, ...], as_of: date,
     entries = max(candidates, key=freshness, default=[])
     quarters = {
         (_d(e["start"]), _d(e["end"])): float(e["val"])
-        for e in entries if 80 <= (_duration_days(e) or 0) <= 100
+        for e in entries if 80 <= (_duration_days(e) or 0) <= 119
     }
     ytd: dict[date, list[dict]] = {}
     for e in entries:
@@ -259,7 +271,7 @@ def quarterly_flow(facts: dict, concepts: tuple[str, ...], as_of: date,
         group.sort(key=lambda e: e["end"])
         for prev, cur in zip(group, group[1:], strict=False):
             key = (_d(prev["end"]) + timedelta(days=1), _d(cur["end"]))
-            if 80 <= (key[1] - key[0]).days + 1 <= 100 and key not in quarters:
+            if 80 <= (key[1] - key[0]).days + 1 <= 119 and key not in quarters:
                 quarters[key] = float(cur["val"]) - float(prev["val"])
     for e in entries:
         if 350 <= (_duration_days(e) or 0) <= 380:
@@ -269,7 +281,8 @@ def quarterly_flow(facts: dict, concepts: tuple[str, ...], as_of: date,
             )
             if len(inside) == 3 and not any(k[1] == fy_end for k in quarters):
                 q4_start = inside[-1][1] + timedelta(days=1)
-                quarters[(q4_start, fy_end)] = float(e["val"]) - sum(quarters[k] for k in inside)
+                if inside[0][0] == fy_start and valid_year([*inside, (q4_start, fy_end)]):
+                    quarters[(q4_start, fy_end)] = float(e["val"]) - sum(quarters[k] for k in inside)
     return quarters
 
 
@@ -288,14 +301,15 @@ def ttm_gaap_eps(facts: dict, as_of: date) -> dict | None:
     # Some filers stopped tagging NetIncomeLoss and tag income to common holders instead.
     income = quarterly_flow(facts, NET_INCOME_CONCEPTS, as_of)
     last4 = sorted(income.items(), key=lambda kv: kv[0][1])[-4:]
-    if len(last4) < 4 or (last4[-1][0][1] - last4[0][0][0]).days > 380:
+    if not valid_year([key for key, _ in last4]):
         return None
     end = last4[-1][0][1]
     ending = [e for e in _entries(facts, "WeightedAverageNumberOfDilutedSharesOutstanding",
-                                  as_of, unit="shares") if _d(e["end"]) == end and e.get("start")]
+                                  as_of, unit="shares") if _d(e["end"]) == end
+                              and _d(e.get("start")) in (last4[-1][0][0], last4[0][0][0])]
     # Prefer the quarter's count; a fiscal Q4 usually only has the 10-K annual one.
     shares = sorted(ending, key=lambda e: _duration_days(e) or 0)
-    if not shares or not shares[0]["val"]:
+    if not shares or shares[0]["val"] <= 0:
         return None
     shares = shares[:1]
     net = sum(v for _, v in last4)
@@ -306,7 +320,7 @@ def ttm_gaap_eps(facts: dict, as_of: date) -> dict | None:
 def ttm_flow(facts: dict, concepts: tuple[str, ...], as_of: date) -> dict | None:
     """Sum of the latest four contiguous quarters of a flow, or None."""
     last4 = sorted(quarterly_flow(facts, concepts, as_of).items(), key=lambda kv: kv[0][1])[-4:]
-    if len(last4) < 4 or (last4[-1][0][1] - last4[0][0][0]).days > 380:
+    if not valid_year([key for key, _ in last4]):
         return None
     return {"end": last4[-1][0][1], "value": sum(v for _, v in last4), "period": "ttm"}
 
@@ -335,14 +349,22 @@ def ttm_free_cash_flow(facts: dict, as_of: date) -> dict | None:
     Capex is PP&E purchases plus capitalised software, counting each only when
     its TTM ends on the same quarter as operating cash flow.
     """
+    def windows(concepts):
+        return sorted(quarterly_flow(facts, concepts, as_of), key=lambda k: k[1])[-4:]
+
     ocf = ttm_flow(facts, OCF_CONCEPTS, as_of)
     if not ocf:
         return None
     parts = {}
     for label, concepts in (("PP&E", CAPEX_CONCEPTS), ("capitalised software", SOFTWARE_CAPEX_CONCEPTS)):
         item = ttm_flow(facts, concepts, as_of)
-        if item and item["end"] == ocf["end"]:
+        if item:
+            if windows(concepts) != windows(OCF_CONCEPTS) or item["value"] < 0:
+                return None
             parts[label] = item["value"]
+        elif any(_d(e["end"]) >= windows(OCF_CONCEPTS)[0][0]
+                 for c in concepts for e in _entries(facts, c, as_of)):
+            return None  # A partially tagged spend component cannot be silently omitted.
     if not parts:
         return None
     capex = sum(parts.values())
@@ -597,6 +619,8 @@ def latest_earnings_release(cik: int, as_of: date) -> dict | None:
             elif found:
                 best = (filed, acc)
                 break
+        else:
+            unchecked += 1  # The request budget is not evidence of a non-earnings filing.
     release = _read_release(cik, subs, as_of, best) if best else None
     if unchecked:
         # Newer 8-Ks that could not be opened may be the real latest release.
@@ -674,6 +698,8 @@ def get_company_snapshot(ticker: str, as_of: date) -> dict | None:
         raise
     subs = _submissions(cik)
 
+    from .financial_measures import freeze
+
     revenue = quarterly_revenue(facts, as_of)
     # Freshest receivables tag wins (companies switch tags over time).
     receivables = max((_instants(facts, c, as_of) for c in RECEIVABLE_CONCEPTS),
@@ -688,6 +714,7 @@ def get_company_snapshot(ticker: str, as_of: date) -> dict | None:
     fye = str(subs.get("fiscalYearEnd") or "")
     return {
         "cik": cik,
+        "financial_inputs": freeze(facts, as_of),
         "name": subs.get("name"),
         "sic": subs.get("sic"),  # SEC industry code, e.g. "6021" for a national bank
         "fiscal_year_end": fye if re.fullmatch(r"\d{4}", fye) else None,

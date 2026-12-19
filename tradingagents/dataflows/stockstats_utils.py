@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import tempfile
 import time
 from typing import Annotated
 
@@ -62,15 +63,18 @@ def _ensure_date_column(data: pd.DataFrame) -> pd.DataFrame:
 
 
 def _clean_dataframe(data: pd.DataFrame) -> pd.DataFrame:
-    """Normalize a stock DataFrame for stockstats: parse dates, drop invalid rows, fill price gaps."""
+    """Normalize a stock DataFrame for stockstats: parse dates, reject invalid and conflicting sessions."""
     data = _ensure_date_column(data)
     data["Date"] = pd.to_datetime(data["Date"], errors="coerce")
     data = data.dropna(subset=["Date"])
 
     price_cols = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in data.columns]
     data[price_cols] = data[price_cols].apply(pd.to_numeric, errors="coerce")
-    data = data.dropna(subset=["Close"])
-    data[price_cols] = data[price_cols].ffill().bfill()
+    data = data.replace([float("inf"), float("-inf")], float("nan")).dropna(subset=price_cols)
+    data = data[data["Close"] > 0].copy()
+    data["Date"] = data["Date"].dt.tz_localize(None).dt.normalize()
+    data = data.drop_duplicates(subset=["Date", *price_cols])
+    data = data.drop_duplicates(subset=["Date"], keep=False).sort_values("Date")
 
     return data
 
@@ -146,6 +150,11 @@ def _needs_same_day_refresh(data_file, curr_date_dt, today_date) -> bool:
     return time.time() - os.path.getmtime(data_file) > OHLCV_CACHE_TTL_SECONDS
 
 
+def completed_cutoff(requested):
+    """Without a market-specific closing calendar never treat today's candle as final."""
+    return min(pd.Timestamp(requested), pd.Timestamp.today().normalize() - pd.Timedelta(days=1))
+
+
 def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
     """Fetch OHLCV data with caching, filtered to prevent look-ahead bias.
 
@@ -182,12 +191,15 @@ def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
     # re-fetch rather than serving the poisoned file forever.
     data = None
     if os.path.exists(data_file):
-        cached = pd.read_csv(data_file, on_bad_lines="skip", encoding="utf-8")
+        try:
+            cached = pd.read_csv(data_file, encoding="utf-8")
+        except (OSError, UnicodeError, pd.errors.ParserError, pd.errors.EmptyDataError):
+            cached = pd.DataFrame()
         # Serve the cache only when it is usable and not a stale snapshot of the
         # day being requested (#1150); otherwise fall through and refetch.
         if (
             not cached.empty
-            and "Close" in cached.columns
+            and {"Close", "Date"}.issubset(cached.columns)
             and not _needs_same_day_refresh(data_file, curr_date_dt, today_date)
         ):
             data = cached
@@ -207,13 +219,20 @@ def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
             raise NoMarketDataError(
                 symbol, canonical, "Yahoo Finance returned no rows"
             )
-        downloaded.to_csv(data_file, index=False, encoding="utf-8")
+        with tempfile.NamedTemporaryFile(dir=config["data_cache_dir"], delete=False) as handle:
+            temporary = handle.name
+        try:
+            downloaded.to_csv(temporary, index=False, encoding="utf-8")
+            os.replace(temporary, data_file)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
         data = downloaded
 
     data = _clean_dataframe(data)
 
     # Filter to curr_date to prevent look-ahead bias in backtesting
-    data = data[data["Date"] <= curr_date_dt]
+    data = data[data["Date"] <= completed_cutoff(curr_date_dt)]
 
     # Reject a stale frame (latest row far older than curr_date) rather than
     # feeding year-old prices into indicators (#1021).

@@ -88,7 +88,8 @@ def test_load_ohlcv_refetches_stale_same_day_cache(tmp_path, monkeypatch):
     out = su.load_ohlcv("AAPL", TODAY.strftime("%Y-%m-%d"))
 
     assert calls, "stale same-day cache must trigger a refetch"
-    assert 222.0 in out["Close"].values, "refreshed close must reach the caller"
+    assert 222.0 in pd.read_csv(cache_file)["Close"].values
+    assert list(out["Close"]) == [100.0], "an in-progress candle cannot be a completed close"
 
 
 @pytest.mark.unit
@@ -100,7 +101,7 @@ def test_load_ohlcv_reuses_fresh_same_day_cache(tmp_path, monkeypatch):
     start = (TODAY - pd.DateOffset(years=5)).strftime("%Y-%m-%d")
     end = (TODAY + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
     cache_file = tmp_path / f"AAPL-YFin-data-{start}-{end}.csv"
-    pd.DataFrame({"Date": ["2026-07-18"], "Close": [100.0]}).to_csv(cache_file, index=False)
+    pd.DataFrame({"Date": ["2026-07-17", "2026-07-18"], "Close": [100.0, 111.0]}).to_csv(cache_file, index=False)
 
     def _fail_download(*a, **k):
         raise AssertionError("fresh cache must not refetch")
