@@ -17,6 +17,11 @@ def create_bear_researcher(llm):
         news_report = state["news_report"]
         fundamentals_report = state["fundamentals_report"]
         instrument_context = get_instrument_context_from_state(state)
+        # The combined transcript already includes each speaker's history
+        # and the last argument. Preserve legacy states with only partial logs.
+        transcript = history
+        if not history.strip():
+            transcript = f"{bear_history}\nLast bull argument: {current_response}"
         if current_response.strip():
             engagement = (
                 "Answer the last bull argument point by point — quote the specific claim, then "
@@ -56,9 +61,7 @@ Market research report: {market_research_report}
 Social media sentiment report: {sentiment_report}
 Latest world affairs news: {news_report}
 {fundamentals_label}: {fundamentals_report}
-Conversation history of the debate: {history}
-Your own previous arguments (do not repeat them): {bear_history}
-Last bull argument: {current_response or '(none yet — you open the debate)'}
+Conversation history of the debate (including your own turns): {transcript}
 Use this information to deliver a compelling bear argument, refute the bull's claims, and engage in a dynamic debate that demonstrates the risks and weaknesses of investing in the {target_label}.
 """ + get_language_instruction()
 
