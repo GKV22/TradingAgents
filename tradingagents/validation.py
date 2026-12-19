@@ -115,6 +115,26 @@ def assess(state, config=None):
                 dest[key] = value
         _check_evidence(model, facts, reasons)
         result.update(calculate(model, facts))
+        # The manager cannot supply its own independent source register.
+        register = check.get("scenario_sources") or {}
+        for scenario in ("bear", "base", "bull"):
+            item = model[scenario]
+            if not register.get(scenario) or item.get("source") != register[scenario]:
+                reasons.append(f"Unreconciled {scenario} scenario source")
+        if check.get("period_end") != model["period_end"] or not _present(check.get("reviewer")):
+            reasons.append("Independent review needs a matching financial period and reviewer")
+        anchors = {"forward_eps": "forward_eps", "normalized_eps": "normalized_eps",
+                   "affo_per_share": "affo_per_share"}
+        basis = model["basis"]
+        if basis in anchors:
+            anchor = facts["metrics"][anchors[basis]]
+        else:
+            if check.get("base_basis") != basis:
+                reasons.append("Independent base units missing or mismatched")
+            anchor = check.get("base_metric")
+        actual = number(model["base"]["metric"], "base metric", positive=True)
+        if actual != number(anchor, "independent base metric", positive=True):
+            reasons.append("Base assumption differs from dated evidence")
         result.update(reference_price=facts["price"], currency=currency, horizon_months=12,
                       basis=model["basis"], selection_reason=model.get("selection_reason"))
         expected, ratio = result["expected_pct"], result["reward_risk"]
@@ -136,6 +156,14 @@ def assess(state, config=None):
         if decision.get("rating") in ("Buy", "Overweight") and decision.get("entry_status") == "ready":
             entry = number(decision.get("entry_price"), "entry price", positive=True)
             stop = number(decision.get("stop_loss"), "stop loss", positive=True)
+            at_entry = calculate(model, {**facts, "price": entry})
+            result["entry_expected_pct"] = at_entry["expected_pct"]
+            result["entry_reward_risk"] = at_entry["reward_risk"]
+            entry_rating = screen(at_entry["expected_pct"], at_entry["reward_risk"],
+                                  risk_approved=risk_approved)
+            if entry_rating != decision["rating"] and not (
+                    decision["rating"] == "Overweight" and entry_rating == "Buy"):
+                reasons.append("Proposed entry fails the rating hurdle")
             if stop >= entry or not _present(decision.get("invalidation")):
                 reasons.append("Long entry needs a lower stop and documented invalidation")
         if (decision.get("position_size_pct") is not None

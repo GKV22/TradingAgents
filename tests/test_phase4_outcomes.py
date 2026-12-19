@@ -34,8 +34,21 @@ class LedgerTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = root = Path(temp.name)
+        dsn = os.environ.get("TRADINGAGENTS_TEST_POSTGRES", "")
+        if dsn:
+            import uuid
+
+            import psycopg
+            from psycopg import sql
+
+            schema = "pilot_" + uuid.uuid4().hex
+            conn = psycopg.connect(dsn, autocommit=True)
+            self.addCleanup(conn.close)
+            conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            self.addCleanup(conn.execute, sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+            dsn = psycopg.conninfo.make_conninfo(dsn, options=f"-c search_path={schema}")
         self.memory = TradingMemoryLog({"memory_log_path": str(root / "memory.md")})
-        for change in (patch.dict(os.environ, TRADINGAGENTS_POSTGRES_DSN=""),
+        for change in (patch.dict(os.environ, TRADINGAGENTS_POSTGRES_DSN=dsn),
                        patch.multiple(ev, CASES_DIR=root / "cases", CANDIDATES_DIR=root / "candidates",
                                       POLICIES_DIR=root / "policies", POLICY_MEMORY_DIR=root,
                                       EVAL_LOG=root / "history.jsonl")):
@@ -45,7 +58,7 @@ class LedgerTests(unittest.TestCase):
     def save(self, name="abc", text="Rating: Buy", review=CLEAN, **overrides):
         context = {"eligibility": "eligible", "sector": "Technology", "confidence": "high",
                        "benchmark": "SPY", "cost_bps": 10, "agent_ratings": {"analyst": "Sell"},
-                       "target": 130, "stop": 110, "level_basis": "adjusted_close"}
+                       "target": 130, "stop": 110, "level_basis": "adjusted_close", "fill_convention": "next_matched_close"}
         context.update(overrides)
         return ev.evaluate_run(name, "ABC", "2024-01-06", review, text, context=context)
 

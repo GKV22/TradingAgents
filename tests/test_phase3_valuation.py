@@ -22,6 +22,8 @@ def sample():
     review = {"method": "discounted cash flow", "as_of": facts["as_of"], "source": "Test projections",
                   "horizon_months": 12, "currency": "USD",
                   "inputs": {"fcfe_per_share": [12.3], "discount_rate": .10, "terminal_growth": 0}}
+    review.update(reviewer="Synthetic test reviewer", period_end=model["period_end"],
+                  scenario_sources={k: model[k]["source"] for k in ("bear", "base", "bull")})
     return {"facts": facts, "company_of_interest": "ABC", "trade_date": facts["as_of"],
                 "decision_data": decision.model_dump(mode="json")}, {
                     "valuation_reviews": {"ABC": {facts["as_of"]: review}}}
