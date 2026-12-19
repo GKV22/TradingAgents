@@ -18,7 +18,8 @@ class _Resp:
 def calls(monkeypatch):
     seen = []
 
-    def fake_get(url, headers, timeout):
+    def fake_get(url, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         seen.append((url, headers))
         if "anthropic" in url:
             return _Resp({"data": [{"id": "claude-sonnet-5"}, {"id": "claude-haiku-4-5"}]})

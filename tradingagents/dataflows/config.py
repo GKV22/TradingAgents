@@ -1,16 +1,16 @@
+from contextvars import ContextVar
 from copy import deepcopy
 
 import tradingagents.default_config as default_config
 
 # Use default config but allow it to be overridden
-_config: dict | None = None
+_current: ContextVar[dict | None] = ContextVar("dataflow_config", default=None)
 
 
 def initialize_config():
     """Initialize the configuration with default values."""
-    global _config
-    if _config is None:
-        _config = deepcopy(default_config.DEFAULT_CONFIG)
+    if _current.get() is None:
+        reset_config({})
 
 
 def set_config(config: dict):
@@ -20,21 +20,25 @@ def set_config(config: dict):
     partial update like ``{"data_vendors": {"core_stock_apis": "alpha_vantage"}}``
     keeps the other nested keys from the default; scalar keys are replaced.
     """
-    global _config
-    initialize_config()
+    _config = get_config()
     incoming = deepcopy(config)
     for key, value in incoming.items():
         if isinstance(value, dict) and isinstance(_config.get(key), dict):
             _config[key].update(value)
         else:
             _config[key] = value
+    _current.set(_config)
+
+
+def reset_config(config: dict):
+    """Begin a run without inheriting previous provider or tool overrides."""
+    _current.set(None)
+    set_config(config)
 
 
 def get_config() -> dict:
     """Get the current configuration."""
-    if _config is None:
-        initialize_config()
-    return deepcopy(_config)
+    return deepcopy(_current.get() or default_config.DEFAULT_CONFIG)
 
 
 # Initialize with default config
