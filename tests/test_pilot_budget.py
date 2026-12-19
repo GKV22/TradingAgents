@@ -68,7 +68,13 @@ def test_two_modes_use_offline_packet(tmp_path):
         data = json.loads(request.content)
         tool = (data.get("tools") or [{}])[0].get("name")
         block = {"type": "text", "text": "Synthetic offline test evidence. " * 20}
-        if "investment_thesis" in json.dumps(data.get("output_config", {})):
+        if "overall_verdict" in json.dumps(data.get("output_config", {})):
+            block = {"type": "text", "text": json.dumps({
+                "overall_verdict": "needs_revision", "assessment": "Missing filings",
+                "confidence_in_report": 2, "confidence_in_recommendation": 1,
+                "errors": [], "required_before_upgrade": ["Verify latest filing"],
+            })}
+        elif "investment_thesis" in json.dumps(data.get("output_config", {})):
             block = {
                 "type": "text",
                 "text": json.dumps(
@@ -76,6 +82,7 @@ def test_two_modes_use_offline_packet(tmp_path):
                         "rating": "Hold",
                         "executive_summary": "Test",
                         "investment_thesis": "Test",
+                        "do_not_trade_reason": "mock",
                         "do_not_trade": True,
                     }
                 ),
@@ -89,6 +96,7 @@ def test_two_modes_use_offline_packet(tmp_path):
                     "rating": "Hold",
                     "executive_summary": "Test",
                     "investment_thesis": "Test",
+                    "do_not_trade_reason": "mock",
                     "do_not_trade": True,
                 },
             }
@@ -116,5 +124,9 @@ def test_two_modes_use_offline_packet(tmp_path):
         )
         for mode in ("single", "graph"):
             record = evaluate(model, {"ticker": "TEST", "day": "2026-11-16"}, mode)
+            json.dumps(record, allow_nan=False)
             assert record["eligibility"] == "blocked"
             assert record["rating"] == "Hold"
+            if mode == "graph":
+                assert record["verdict"] == "needs_revision"
+                assert "Critic prerequisite: Verify latest filing" in record["reasons"]

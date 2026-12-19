@@ -3,7 +3,7 @@
 import unittest
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
@@ -30,6 +30,7 @@ class GraphTests(unittest.TestCase):
     def setUp(self):
         self.calls = Counter()
         self.turns = []
+        self.market_saved = Event()
         self.fail = False
         self.loop = False
         self.empty = False
@@ -64,6 +65,8 @@ class GraphTests(unittest.TestCase):
                 self.assertEqual(state["messages"][-1].tool_call_id, key)
                 self.assertEqual(state["messages"][-1].content, "bounded result")
                 if self.fail and key == "news":
+                    # A sibling that is still running at cancellation is not a completed task.
+                    self.assertTrue(self.market_saved.wait(timeout=10), "market checkpoint missing")
                     raise RuntimeError("branch failed")
                 return {"messages": [AIMessage(content=key)], key + "_report": "" if self.empty else key}
             return lambda llm: run
@@ -130,7 +133,16 @@ class GraphTests(unittest.TestCase):
     def test_failure_resume_does_not_repeat_successful_branch(self):
         self.fail = True
         self.barrier = Barrier(2)
-        graph = self.build(checkpointer=MemorySaver())
+        market_saved = self.market_saved
+
+        class ObservedSaver(MemorySaver):
+            def put_writes(self, config, writes, task_id, task_path=""):
+                writes = list(writes)
+                super().put_writes(config, writes, task_id, task_path)
+                if any(channel == "market_report" for channel, _ in writes):
+                    market_saved.set()
+
+        graph = self.build(checkpointer=ObservedSaver())
         config = {"configurable": {"thread_id": "failure"}}
         with self.assertRaisesRegex(RuntimeError, "branch failed"):
             graph.invoke(initial(), config=config)

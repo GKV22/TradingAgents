@@ -664,7 +664,10 @@ class TradingAgentsGraph:
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{run_id}.sha256"
         fields = ("company_of_interest", "trade_date", "asset_type", "decision_data",
-                  "facts", "final_trade_decision", "analyst_review", "research_policies")
+                  "facts", "final_trade_decision", "analyst_review", "research_policies",
+                  "instrument_context", "fact_sheet", "selected_analysts", "market_report",
+                  "sentiment_report", "news_report", "fundamentals_report", "investment_plan",
+                  "trader_investment_plan", "investment_debate_state", "risk_debate_state")
         evidence = _clean({k: state.get(k) for k in fields}, redact)
         digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, allow_nan=False).encode()).hexdigest()
         try:

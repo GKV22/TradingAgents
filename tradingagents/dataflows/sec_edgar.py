@@ -698,7 +698,7 @@ def get_company_snapshot(ticker: str, as_of: date) -> dict | None:
         raise
     subs = _submissions(cik)
 
-    from .financial_measures import freeze
+    from .financial_measures import annual_ifrs, freeze
 
     revenue = quarterly_revenue(facts, as_of)
     # Freshest receivables tag wins (companies switch tags over time).
@@ -715,6 +715,7 @@ def get_company_snapshot(ticker: str, as_of: date) -> dict | None:
     return {
         "cik": cik,
         "financial_inputs": freeze(facts, as_of),
+        "annual_ifrs": annual_ifrs(facts, as_of),
         "name": subs.get("name"),
         "sic": subs.get("sic"),  # SEC industry code, e.g. "6021" for a national bank
         "fiscal_year_end": fye if re.fullmatch(r"\d{4}", fye) else None,

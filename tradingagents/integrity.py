@@ -41,6 +41,12 @@ def parse_audit(text):
             for e in data["errors"]
         ):
             return {}
+        decision = data.get("decision", {})
+        if not isinstance(decision, dict):
+            return {}
+        checks = decision.get("required_before_upgrade", [])
+        if not isinstance(checks, list) or not all(isinstance(x, str) and x.strip() for x in checks):
+            return {}
         return data
     except (yaml.YAMLError, ValueError, TypeError, KeyError, RecursionError):
         return {}
@@ -86,6 +92,8 @@ def review(state, valuation):
     for stage in ("investment_debate_state", "risk_debate_state"):
         if not (state.get(stage) or {}).get("history", "").strip():
             reasons.append(f"Missing {stage}")
+    for check in audit.get("decision", {}).get("required_before_upgrade", []):
+        reasons.append(f"Critic prerequisite: {check}")
     if state.get("critic_error") or verdict not in ("clean", "minor_issues"):
         reasons.append(f"Critic assessment: {verdict}")
     if verdict == "do_not_trade" or re.search(
@@ -106,7 +114,17 @@ def review(state, valuation):
         reasons.extend(valuation.get("reasons") or ["Valuation validation failed"])
     if not valuation:
         reasons.append("Valuation unavailable")
-    return {"run_id": state["run_id"], "rating": rating, "verdict": verdict,
+    basis = "unverified"
+    if rating == "Hold":
+        expected = valuation.get("expected_pct")
+        basis = "supported_neutral" if (
+            not reasons and not blocked and type(expected) in (float,int) and 0 <= expected < 10
+        ) else "unverified_hold"
+        if basis == "unverified_hold" and not reasons:
+            reasons.append("Neutral outlook lacks reconciled valuation evidence")
+    elif not reasons and not blocked:
+        basis = "supported_direction"
+    return {"view_basis": basis, "run_id": state["run_id"], "rating": rating, "verdict": verdict,
                 "eligibility": "blocked" if blocked else "review" if reasons else "eligible",
                 "entry_status": "blocked" if blocked else status, "do_not_trade": blocked, "reasons": list(dict.fromkeys(reasons)), "valuation": valuation,
                 "sections": sections, "critic": summary, "execution_metrics": state.get("execution_metrics", []),
