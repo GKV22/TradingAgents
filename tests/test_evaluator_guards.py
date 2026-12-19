@@ -86,7 +86,7 @@ def test_critic_prompt_lists_tag_vocabulary():
     llm = MagicMock()
     llm.invoke.return_value.content = "ok"
     create_report_critic(llm)({"company_of_interest": "ZS"})
-    prompt = llm.invoke.call_args.args[0]
+    prompt = llm.with_structured_output.return_value.invoke.call_args.args[0]
     assert "Arithmetic Recheck" in prompt
     assert "financial_services" in prompt and "banks" in prompt
     # MOD run: differing scenario weights were rated a CRITICAL contradiction.

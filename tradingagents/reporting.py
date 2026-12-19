@@ -143,6 +143,8 @@ def committee_summary(state: dict) -> str:
             formatted = f"{value:,.2f}" if type(value) is float else str(value)
             lines.append(f"**{title}** {formatted}{suffix}")
 
+    if record.get("view_basis") == "unverified_hold":
+        lines.append("**Hold is unverified.** Evidence does not establish a neutral return outlook.")
     field("New capital", record.get("entry_status", "insufficient"))
     field("Existing holders", pm.get("existing_holder_action"))
     field("Thesis", pm.get("executive_summary"))

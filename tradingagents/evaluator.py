@@ -459,6 +459,7 @@ def evaluate_run(run_id: str, ticker: str, date: str, analyst_review: str, final
         "errors": errors, "decision": decision,
     }
     eligible = bool(allowed and valid and verdict in ("clean", "minor_issues") and not do_not_trade
+                    and not decision.get("required_before_upgrade")
                     and not record["critical_count"] and rating != "Unknown" and rating == parse_rating(text))
     trade_day = date_type.fromisoformat(date)
     benchmark = ctx.get("benchmark") or benchmark_for(ticker)

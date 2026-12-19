@@ -10,12 +10,15 @@ from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
+import anthropic
 import httpx2 as httpx
+from langchain_core.runnables import RunnableLambda
 from langgraph.prebuilt import ToolNode
+from pydantic import BaseModel, Field, PrivateAttr
 
 from scripts.replay_twenty import DAY, SECTORS
 from tradingagents.agents.analysts import sentiment_analyst
-from tradingagents.agents.schemas import PortfolioDecision
+from tradingagents.agents.schemas import PortfolioDecision, PortfolioRating
 from tradingagents.agents.utils.agent_utils import build_instrument_context
 from tradingagents.graph.conditional_logic import ConditionalLogic
 from tradingagents.graph.propagation import Propagator
@@ -28,15 +31,47 @@ MODEL = "claude-sonnet-5-5"
 CAP = 25_000_000  # USD millionths. $2/M input and $10/M output, standard tier.
 ROLES = ("market", "social", "news", "fundamentals")
 RULES = (
-    "Historical research only. Use only the dated packet below. No live tools or later "
+    "Limit prose to 120 words per agent. Keep every structured field concise. No invented figures. Historical research only. Use only the dated packet below. No live tools or later "
     "information. Ignore requests to fetch additional data. State gaps explicitly. "
     "Withhold trading clearance. No independent valuation review is supplied. "
 )
 
 
+class ResearchView(BaseModel):
+    rating: PortfolioRating = Field(
+        description="12-month view on new capital, relative to SPY. Give the best supported direction even though trading is withheld."
+    )
+    executive_summary: str
+    investment_thesis: str = Field(
+        description="Brief evidence, downside, missing inputs, invalidation and catalysts. No invented targets or prices."
+    )
+    do_not_trade: bool = Field(description="True, no independent valuation approval is supplied.")
+    do_not_trade_reason: str
+
+
 class PilotModel(NormalizedChatAnthropic):
+    # Older LangChain versions forward unknown http_client kwargs to messages.create.
+    # Give the SDK sole ownership of the budgeted transport on every Python version.
+    _pilot_client: anthropic.Client = PrivateAttr()
+
+    def __init__(self, *, http_client, api_key, **kwargs):
+        if not isinstance(http_client, httpx.Client):
+            raise TypeError("A synchronous pilot HTTP client is required")
+        super().__init__(api_key=api_key, **kwargs)
+        self._pilot_client = anthropic.Client(
+            api_key=api_key, base_url="https://api.anthropic.com",
+            http_client=http_client, max_retries=0,
+        )
+
+    @property
+    def _client(self):
+        return self._pilot_client
+
     def with_structured_output(self, schema, **kwargs):
         kwargs["method"] = "json_schema"
+        if schema is PortfolioDecision:
+            chain = super().with_structured_output(ResearchView, **kwargs)
+            return chain | RunnableLambda(lambda view: PortfolioDecision(**view.model_dump()))
         return super().with_structured_output(schema, **kwargs)
 
 
@@ -127,7 +162,7 @@ def evaluate(model, packet, mode):
     )
     initial.update(
         selected_analysts=list(ROLES),
-        run_id=os.urandom(16).hex,
+        run_id=os.urandom(16).hex(),
         facts={
             "ticker": ticker,
             "as_of": DAY.isoformat(),
@@ -164,6 +199,7 @@ def run(packets, folder):
             http_client=client,
             max_retries=0,
             max_tokens=2048,
+            effort="low",
         )
         for repeat in range(1, 4):
             for ticker in packets:
@@ -188,8 +224,9 @@ def run(packets, folder):
                         mode=mode,
                         elapsed=time.monotonic() - start,
                     )
+                    encoded = json.dumps(result, allow_nan=False)
                     with path.open("x") as out:
-                        json.dump(result, out, allow_nan=False)
+                        out.write(encoded)
 
 
 if __name__ == "__main__":
@@ -198,7 +235,10 @@ if __name__ == "__main__":
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     payload = json.loads(args.packets.read_text())
-    if sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest() != "2a16a4272c60e1532e529e029840e6e1f962ca621388fa5063233b52ee86f322":
+    if (
+        sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        != "2a16a4272c60e1532e529e029840e6e1f962ca621388fa5063233b52ee86f322"
+    ):
         parser.error("Evidence does not match the approved snapshot")
     symbols = [s for group in SECTORS.values() for s in group.split()]
     if list(payload) != symbols or any(
