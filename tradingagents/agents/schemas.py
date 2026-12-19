@@ -222,6 +222,30 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
 # ---------------------------------------------------------------------------
 
 
+class ScenarioInputs(BaseModel):
+    """Analyst assumptions. Monetary totals are whole units, never millions."""
+    metric: float = Field(strict=True)
+    weight_pct: float = Field(strict=True)
+    multiple: float | None = Field(default=None, strict=True)
+    discount_rate: float | None = Field(default=None, strict=True)
+    growth_rate: float | None = Field(default=None, strict=True)
+    rationale: str = Field(description="Explain the metric, multiple or rates and probability.")
+    source: str = Field(description="Cite dated evidence supporting the assumptions.")
+
+
+class ValuationInputs(BaseModel):
+    """One common basis, currency, share basis and target period across all three scenarios."""
+    method: str
+    basis: str
+    currency: str
+    period_end: str = Field(description="ISO date of last verified financial period in the frame.")
+    horizon_months: int = Field(strict=True)
+    selection_reason: str
+    bear: ScenarioInputs
+    base: ScenarioInputs
+    bull: ScenarioInputs
+
+
 class PortfolioDecision(BaseModel):
     """Structured output produced by the Portfolio Manager.
 
@@ -266,10 +290,8 @@ class PortfolioDecision(BaseModel):
             "inventory resolution, TAM growth rates. For each: state the assumption, "
             "why it is uncertain, and what evidence would confirm or deny it.\n\n"
             "## 3. Scenario Model\n"
-            "A table with Bear / Base / Bull columns. For each: EPS or EBITDA "
-            "assumption (state basis), valuation multiple applied (and why), "
-            "implied price target, and your probability weight. Weights must sum to 100%. "
-            "Include the probability-weighted expected value.\n\n"
+            "State the method and explain the assumptions. Supply scenario inputs in "
+            "valuation. Leave all target and weighted return calculations to code.\n\n"
             "## 4. Decision\n"
             "Rating, entry trigger (specific price and volume conditions), "
             "position sizing method (reference the distance to invalidation, "
@@ -283,6 +305,18 @@ class PortfolioDecision(BaseModel):
             "numbers do not reconcile, set the do_not_trade field and give the reason."
         ),
     )
+    valuation: ValuationInputs | None = None
+    entry_trigger: str | None = None
+    entry_status: Literal["ready", "wait", "insufficient"] = "insufficient"
+    entry_price: float | None = None
+    stop_loss: float | None = None
+    position_size_pct: float | None = None
+    confidence: Literal["low", "medium", "high"] | None = None
+    existing_holder_action: str | None = None
+    invalidation: str | None = None
+    catalysts: str | None = None
+    risks: str | None = None
+    sizing_method: str | None = None
     do_not_trade: bool = Field(
         default=False,
         description=(

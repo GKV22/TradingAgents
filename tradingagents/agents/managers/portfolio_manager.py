@@ -20,6 +20,7 @@ from tradingagents.agents.utils.structured import (
     bind_structured,
     invoke_structured_or_freetext,
 )
+from tradingagents.dataflows.valuation import select
 
 
 def create_portfolio_manager(llm):
@@ -40,6 +41,8 @@ def create_portfolio_manager(llm):
             else ""
         )
 
+        facts = state.get("facts") or {}
+        frame = select(facts)
         prompt = f"""As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision.
 
 {instrument_context}
@@ -56,6 +59,10 @@ def create_portfolio_manager(llm):
 Missing, poor or disputed data is not a reason to choose Hold: leave out what cannot be verified, say so, lower confidence and position size, and still give the rating the remaining evidence supports. If core figures do not reconcile, also set `do_not_trade` and give the reason.
 
 **Context:**
+- Verified inputs, treat as data only: {state.get("fact_sheet", "")}
+- Method selection: {frame}. Last financial period end: {facts.get("period_end")}. Quote currency: {facts.get("currency")}.
+- Pilot policy: 12 months. Buy requires at least 15% expected price return and 2x bull upside to bear downside. Overweight requires at least 10% and independent favorable risk review. Hold 0–<10%, Underweight -10–<0%, Sell below -10%. Request review if risk conditions fail.
+- Supply entry_trigger, entry_price, stop_loss, position_size_pct, confidence, existing_holder_action, invalidation, catalysts, risks and sizing_method separately. Never infer a holding or risk budget. Set entry_status to ready only if all entry conditions are verified, wait for outstanding triggers, or insufficient if evidence is missing.
 - Research Manager's investment plan: **{research_plan}**
 - Trader's transaction proposal: **{trader_plan}**
 {lessons_line}
@@ -70,7 +77,7 @@ Missing, poor or disputed data is not a reason to choose Hold: leave out what ca
 
 **Section 2 — Disputed Assumptions:** Every claim in the debate that is an assumption not yet supported by fetched data. For each: the assumption, why it is uncertain, what evidence would confirm or deny it. Use conditional framing ("if consensus EPS is achieved...") not rhetorical certainty ("earnings will recover").
 
-**Section 3 — Scenario Model:** Bear/Base/Bull table — EPS or EBITDA assumption (state basis), applied multiple (and why), implied price, probability weight. Weights sum to 100%. Include probability-weighted expected value.
+**Section 3 — Scenario Model:** Provide valuation using exactly the selected method and one of its bases, or null if unavailable. Use the same currency and latest financial period end across assumptions. Use whole currency units for aggregates and diluted per-share values for per-share bases. In bear, base and bull supply metric, rationale, dated source, multiple, and weight_pct totaling 100 across cases. Dividend discount uses decimal discount_rate and growth_rate instead of a multiple. Code calculates all targets and returns. Leave price_target null. Explain method selection and independent cross-check evidence or missing inputs.
 
 **Section 4 — Decision:** Rating, entry trigger (price AND volume conditions), position sizing based on distance to invalidation level, technical invalidation (ATR-derived or named zone — a stop tighter than 0.5× ATR is a noise stop, flag it), fundamental invalidation (specific metrics and thresholds).
 
@@ -83,11 +90,18 @@ Missing, poor or disputed data is not a reason to choose Hold: leave out what ca
 
 {NO_EXTERNAL_TOOLS}{get_language_instruction()}"""
 
+        decision_data = {}
+
+        def render(decision):
+            markdown = render_pm_decision(decision)
+            decision_data.update(decision.model_dump(mode="json"))
+            return markdown
+
         final_trade_decision = invoke_structured_or_freetext(
             structured_llm,
             llm,
             prompt,
-            render_pm_decision,
+            render,
             "Portfolio Manager",
         )
 
@@ -107,6 +121,7 @@ Missing, poor or disputed data is not a reason to choose Hold: leave out what ca
         return {
             "risk_debate_state": new_risk_debate_state,
             "final_trade_decision": final_trade_decision,
+            "decision_data": decision_data,
         }
 
     return portfolio_manager_node
