@@ -27,5 +27,6 @@ class SignalProcessor:
         self.quick_thinking_llm = quick_thinking_llm
 
     def process_signal(self, full_signal: str) -> str:
-        """Return one of Buy / Overweight / Hold / Underweight / Sell."""
+        """Return one of Buy / Overweight / Hold / Underweight / Sell, or
+        "Unknown" when the decision text carries no readable rating."""
         return parse_rating(full_signal)

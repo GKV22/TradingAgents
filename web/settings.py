@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,8 @@ DEFAULT_WEB_SETTINGS: dict[str, Any] = {
         "core_stock_apis": "yfinance",
         "technical_indicators": "yfinance",
         "fundamental_data": "yfinance",
+        # For article summaries and date-ranged history, use "finnhub,yfinance"
+        # with FINNHUB_API_KEY set (free). Alpha Vantage news is premium-only.
         "news_data": "yfinance",
     },
     "agent_llms": {
@@ -56,6 +59,7 @@ DEFAULT_WEB_SETTINGS: dict[str, Any] = {
         "trader": {**DEFAULT_ROLE_LLM, "model": "gpt-4.1-mini"},
         "debators": {**DEFAULT_ROLE_LLM, "model": "gpt-4.1-mini"},
         "portfolio_manager": {**DEFAULT_ROLE_LLM, "model": "gpt-4.1"},
+        "report_critic": {**DEFAULT_ROLE_LLM, "model": "gpt-4.1"},
     },
 }
 
@@ -76,10 +80,16 @@ def load_settings(path: Path = _SETTINGS_PATH) -> dict[str, Any]:
 
 
 def save_settings(settings: dict[str, Any], path: Path = _SETTINGS_PATH) -> None:
-    """Persist web settings to disk, creating parent directories as needed."""
+    """Persist web settings to disk, creating parent directories as needed.
+
+    Written to a temporary file and then swapped in, so a crash mid-write
+    cannot leave a half-written file that every later load fails on.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2)
+    os.replace(tmp, path)
 
 
 def build_run_config(web_config: dict[str, Any]) -> dict[str, Any]:

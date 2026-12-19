@@ -131,6 +131,16 @@ class TestTradingMemoryLogCore:
         log.store_decision("NVDA", "2026-01-10", DECISION_BUY)
         assert len(log.load_entries()) == 1
 
+    def test_rerun_for_the_same_date_keeps_the_latest_decision(self, tmp_path):
+        """A rerun replaces the pending decision: the lesson must judge the call the user saw last."""
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", DECISION_BUY)
+        log.store_decision("AAPL", "2026-01-10", DECISION_OVERWEIGHT)
+        log.store_decision("NVDA", "2026-01-10", DECISION_SELL)
+        entries = log.load_entries()
+        assert [(e["ticker"], e["rating"]) for e in entries] == [("AAPL", "Overweight"), ("NVDA", "Sell")]
+        assert "Exit position immediately." in entries[1]["decision"]
+
     def test_batch_update_resolves_multiple_entries(self, tmp_path):
         """batch_update_with_outcomes resolves multiple pending entries in one write."""
         log = make_log(tmp_path)
@@ -171,10 +181,10 @@ class TestTradingMemoryLogCore:
         log.store_decision("AAPL", "2026-01-11", DECISION_OVERWEIGHT)
         assert log.load_entries()[0]["rating"] == "Overweight"
 
-    def test_rating_fallback_hold(self, tmp_path):
+    def test_rating_fallback_unknown(self, tmp_path):
         log = make_log(tmp_path)
         log.store_decision("MSFT", "2026-01-12", DECISION_NO_RATING)
-        assert log.load_entries()[0]["rating"] == "Hold"
+        assert log.load_entries()[0]["rating"] == "Unknown"
 
     def test_rating_priority_over_prose(self, tmp_path):
         """'Rating: X' label wins even when an opposing rating word appears earlier in prose."""
@@ -258,6 +268,25 @@ class TestTradingMemoryLogCore:
         ctx = log.get_past_context("NVDA")
         assert "Past analyses of NVDA" in ctx
         assert "Buy NVDA" in ctx
+
+    def test_rerun_of_a_past_date_is_not_shown_its_own_outcome(self, tmp_path):
+        # A rerun for 2026-01-05 must not learn how its own decision turned out.
+        log = make_log(tmp_path)
+        _seed_completed(tmp_path, "NVDA", "2026-01-05", "Buy NVDA — own outcome.", "It worked.")
+        assert log.get_past_context("NVDA", before="2026-01-05") == ""
+
+    def test_lesson_is_shown_only_once_its_holding_period_has_ended(self, tmp_path):
+        log = make_log(tmp_path)
+        _seed_completed(tmp_path, "NVDA", "2026-01-05", "Buy NVDA — earlier call.", "Fine.")  # 5d
+        assert log.get_past_context("NVDA", before="2026-01-08") == ""   # still inside the 5 days
+        assert "earlier call" in log.get_past_context("NVDA", before="2026-01-20")
+
+    def test_rerun_after_a_lesson_replaces_it_instead_of_duplicating(self, tmp_path):
+        log = make_log(tmp_path)
+        _resolve_entry(log, "NVDA", "2026-01-05", DECISION_BUY)
+        log.store_decision("NVDA", "2026-01-05", DECISION_OVERWEIGHT)
+        entries = [e for e in log.load_entries() if e["date"] == "2026-01-05"]
+        assert len(entries) == 1 and entries[0]["pending"] and entries[0]["rating"] == "Overweight"
 
     def test_get_past_context_cross_ticker(self, tmp_path):
         log = make_log(tmp_path)
@@ -496,10 +525,28 @@ class TestDeferredReflection:
                 m.history.return_value = _price_df(spy_prices if sym == "SPY" else stock_prices)
                 return m
             mock_ticker_cls.side_effect = _make_ticker
-            raw, alpha, days = TradingAgentsGraph._fetch_returns(mock_graph, "NVDA", "2026-01-05")
+            raw, alpha, days = TradingAgentsGraph._fetch_returns(
+                mock_graph, "NVDA", "2026-01-05", holding_days=5)
         assert raw is not None and alpha is not None and days is not None
         assert isinstance(raw, float) and isinstance(alpha, float) and isinstance(days, int)
         assert days == 5
+
+    def test_default_lesson_horizon_is_about_a_month(self):
+        """Lessons judge a call over ~30 calendar days (21 trading days), not a week of noise."""
+        import inspect
+        default = inspect.signature(TradingAgentsGraph._fetch_returns).parameters["holding_days"].default
+        assert default == 21
+
+    def test_fetch_returns_waits_for_the_full_holding_period(self):
+        """Three days of prices are not a 5-day outcome: try again later."""
+        mock_graph = MagicMock(spec=TradingAgentsGraph)
+        with patch("yfinance.Ticker") as mock_ticker_cls:
+            m = MagicMock()
+            m.history.return_value = _price_df([100.0, 101.0, 102.0, 103.0])
+            mock_ticker_cls.return_value = m
+            raw, alpha, days = TradingAgentsGraph._fetch_returns(
+                mock_graph, "NVDA", "2026-01-05", holding_days=5)
+        assert (raw, alpha, days) == (None, None, None)
 
     def test_fetch_returns_too_recent(self):
         """Only 1 data point available → returns (None, None, None), no crash."""
@@ -522,7 +569,7 @@ class TestDeferredReflection:
         assert raw is None and alpha is None and days is None
 
     def test_fetch_returns_spy_shorter_than_stock(self):
-        """SPY having fewer rows than the stock must not raise IndexError."""
+        """SPY having fewer rows than the stock must not raise IndexError, and is not an outcome yet."""
         stock_prices = [100.0, 102.0, 104.0, 103.0, 105.0, 106.0]
         spy_prices   = [400.0, 402.0, 403.0]
         mock_graph = MagicMock(spec=TradingAgentsGraph)
@@ -532,9 +579,9 @@ class TestDeferredReflection:
                 m.history.return_value = _price_df(spy_prices if sym == "SPY" else stock_prices)
                 return m
             mock_ticker_cls.side_effect = _make_ticker
-            raw, alpha, days = TradingAgentsGraph._fetch_returns(mock_graph, "NVDA", "2026-01-05")
-        assert raw is not None and alpha is not None and days is not None
-        assert days == 2
+            raw, alpha, days = TradingAgentsGraph._fetch_returns(
+                mock_graph, "NVDA", "2026-01-05", holding_days=5)
+        assert (raw, alpha, days) == (None, None, None)
 
     # TradingAgentsGraph._resolve_benchmark — picks index for alpha calc
 
@@ -723,7 +770,7 @@ class TestPortfolioManagerInjection:
         md = result["final_trade_decision"]
         assert "**Rating**: Overweight" in md
         assert "**Executive Summary**: Build position gradually" in md
-        assert "**Investment Thesis**: AI capex cycle" in md
+        assert "**Investment Thesis**:\n\nAI capex cycle" in md
         assert "**Price Target**: 215.0" in md
         assert "**Time Horizon**: 3-6 months" in md
 
@@ -864,6 +911,9 @@ class TestLegacyRemoval:
         mock_graph._run_graph = functools.partial(
             TradingAgentsGraph._run_graph, mock_graph
         )
+        # The shared run start/finish every entry point uses (CLI, web UI).
+        for name in ("prepare_run", "record_run"):
+            setattr(mock_graph, name, functools.partial(getattr(TradingAgentsGraph, name), mock_graph))
         TradingAgentsGraph.propagate(mock_graph, "NVDA", "2026-01-10")
         entries = mock_graph.memory_log.load_entries()
         assert len(entries) == 1

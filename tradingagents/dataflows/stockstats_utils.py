@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import time
 from typing import Annotated
 
@@ -235,6 +236,19 @@ def filter_financials_by_date(data: pd.DataFrame, curr_date: str) -> pd.DataFram
     return data.loc[:, mask]
 
 
+_WINDOWED_AVERAGE = re.compile(r"_(\d+)_(sma|ema)$")
+
+
+def history_too_short(indicator: str, sessions: int) -> bool:
+    """True when a moving average needs more sessions than ``sessions``.
+
+    stockstats averages whatever history exists, so with 30 sessions its
+    "close_200_sma" is really a 30-day mean under a 200-day label.
+    """
+    match = _WINDOWED_AVERAGE.search(indicator)
+    return bool(match) and sessions < int(match.group(1))
+
+
 class StockstatsUtils:
     @staticmethod
     def get_stock_stats(
@@ -255,6 +269,9 @@ class StockstatsUtils:
         matching_rows = df[df["Date"].str.startswith(curr_date_str)]
 
         if not matching_rows.empty:
+            sessions = int((df["Date"] <= curr_date_str).sum())
+            if history_too_short(indicator, sessions):
+                return f"N/A: only {sessions} sessions of history, fewer than this average needs"
             indicator_value = matching_rows[indicator].values[0]
             return indicator_value
         else:

@@ -30,7 +30,7 @@ def create_research_manager(llm):
 ---
 
 **Step 1 — Consistency audit (required before rating):**
-Before forming a view, check for internal contradictions in the analyst reports referenced by the debate:
+Before forming a view, check the figures the debaters quote for internal contradictions, and against the fact sheet:
 - Do technical indicator labels match the underlying values? (e.g., if 50-SMA > 200-SMA, "death cross" is wrong — flag it)
 - Are all cited financial figures consistent? (e.g., does implied forward EPS reconcile with reported GAAP EPS and share count?)
 - Are margin percentages consistent with the revenue and gross-profit figures quoted?
@@ -45,11 +45,11 @@ Downweight or discard arguments that rest on: social-media sentiment counts alon
 **Rating Scale** (use exactly one):
 - **Buy**: Strong conviction in the bull thesis; recommend taking or growing the position
 - **Overweight**: Constructive view; recommend gradually increasing exposure
-- **Hold**: Balanced view; recommend maintaining the current position; also use when data quality is too low for a directional call
+- **Hold**: Balanced view; recommend maintaining the current position
 - **Underweight**: Cautious view; recommend trimming exposure
 - **Sell**: Strong conviction in the bear thesis; recommend exiting or avoiding the position
 
-Commit to a clear stance whenever the debate's strongest *verified* arguments warrant one. If material contradictions in the source data remain unresolved, default to Hold and state why.
+Commit to a clear stance whenever the debate's strongest *verified* arguments warrant one. Missing, poor or disputed data is not a reason to choose Hold: leave out what cannot be verified, say so, lower confidence and position size, and still give the rating the remaining evidence supports.
 
 ---
 

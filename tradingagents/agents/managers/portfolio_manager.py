@@ -46,12 +46,14 @@ def create_portfolio_manager(llm):
 
 ---
 
-**Rating Scale** (use exactly one):
-- **Buy**: Strong conviction to enter or add to position
-- **Overweight**: Favorable outlook, gradually increase exposure
-- **Hold**: Maintain current position, no action needed; also use if core data quality issues prevent a reliable directional call
-- **Underweight**: Reduce exposure, take partial profits
-- **Sell**: Exit position or avoid entry
+**Rating Scale** (use exactly one). The rating is the call for new money — someone deciding whether to buy now. Put advice for existing holders in Section 4.
+- **Buy**: Buy now, with strong conviction
+- **Overweight**: Favourable; build a position gradually
+- **Hold**: Do not buy now; wait for the entry trigger or more evidence
+- **Underweight**: Unfavourable; avoid, and holders should reduce
+- **Sell**: Avoid; holders should exit
+
+Missing, poor or disputed data is not a reason to choose Hold: leave out what cannot be verified, say so, lower confidence and position size, and still give the rating the remaining evidence supports. If core figures do not reconcile, also set `do_not_trade` and give the reason.
 
 **Context:**
 - Research Manager's investment plan: **{research_plan}**
@@ -64,7 +66,7 @@ def create_portfolio_manager(llm):
 
 **The `investment_thesis` field must contain all five sections in order:**
 
-**Section 1 — Verified Facts:** Table of every key figure used in the analysis (current price, 50-day SMA, 200-day SMA, 52W high/low, trailing EPS with GAAP/adjusted label and period, forward EPS with source, forward P/E, PEG with growth rate cited, revenue TTM, gross/operating margins, FCF, net debt, guidance exact wording). Label GAAP vs adjusted and period for each.
+**Section 1 — Verified Facts:** Table of every key figure used in the analysis, taken from the fact sheet where it has them (current price, 50-day SMA, 200-day SMA, 52W high/low, trailing EPS with GAAP/adjusted label and period, forward EPS with source, forward P/E, PEG with growth rate cited, revenue TTM, gross/operating margins, FCF, net debt, guidance exact wording). Label GAAP vs adjusted and period for each.
 
 **Section 2 — Disputed Assumptions:** Every claim in the debate that is an assumption not yet supported by fetched data. For each: the assumption, why it is uncertain, what evidence would confirm or deny it. Use conditional framing ("if consensus EPS is achieved...") not rhetorical certainty ("earnings will recover").
 
@@ -72,7 +74,7 @@ def create_portfolio_manager(llm):
 
 **Section 4 — Decision:** Rating, entry trigger (price AND volume conditions), position sizing based on distance to invalidation level, technical invalidation (ATR-derived or named zone — a stop tighter than 0.5× ATR is a noise stop, flag it), fundamental invalidation (specific metrics and thresholds).
 
-**Section 5 — Data Quality Report:** List contradictions (SMA labels vs values, margin figures that don't reconcile, guidance characterisation mismatches), assumptions presented as facts, missing data. Rate overall reliability. If core numbers don't reconcile, add **DO-NOT-TRADE** flag with explanation.
+**Section 5 — Data Quality Report:** List contradictions across the fact sheet, the plans and the debate (SMA labels vs values, margin figures that don't reconcile, guidance characterisation mismatches), assumptions presented as facts, missing data. Rate overall reliability. If core numbers don't reconcile, set `do_not_trade` and give the reason.
 
 **Hard rules — violations make the output unusable:**
 - Do NOT fabricate portfolio holdings, entry prices, fund mandates, or any position context not from the debate.

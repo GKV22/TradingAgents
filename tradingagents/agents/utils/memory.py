@@ -1,6 +1,7 @@
 """Append-only markdown decision log for TradingAgents."""
 
 import re
+from datetime import date, timedelta
 from pathlib import Path
 
 from tradingagents.agents.utils.rating import parse_rating
@@ -33,18 +34,28 @@ class TradingMemoryLog:
         trade_date: str,
         final_trade_decision: str,
     ) -> None:
-        """Append pending entry at end of propagate(). No LLM call."""
+        """Record a pending decision at the end of a run. No LLM call.
+
+        A rerun for the same ticker and date replaces the earlier entry
+        (pending or already scored), so there is one lesson per date and it
+        judges the decision the user saw last.
+        """
         if not self._log_path:
             return
-        # Idempotency guard: fast raw-text scan instead of full parse
-        if self._log_path.exists():
-            raw = self._log_path.read_text(encoding="utf-8")
-            for line in raw.splitlines():
-                if line.startswith(f"[{trade_date} | {ticker} |") and line.endswith("| pending]"):
-                    return
         rating = parse_rating(final_trade_decision)
         tag = f"[{trade_date} | {ticker} | {rating} | pending]"
         entry = f"{tag}\n\nDECISION:\n{final_trade_decision}{self._SEPARATOR}"
+        if self._log_path.exists():
+            text = self._log_path.read_text(encoding="utf-8")
+            prefix = f"[{trade_date} | {ticker} |"
+            blocks = text.split(self._SEPARATOR)
+            kept = [b for b in blocks if not b.strip().startswith(prefix)]
+            if len(kept) != len(blocks):
+                rest = self._SEPARATOR.join(kept)
+                tmp_path = self._log_path.with_suffix(".tmp")
+                tmp_path.write_text(rest + entry, encoding="utf-8")
+                tmp_path.replace(self._log_path)
+                return
         with open(self._log_path, "a", encoding="utf-8") as f:
             f.write(entry)
 
@@ -67,9 +78,16 @@ class TradingMemoryLog:
         """Return entries with outcome:pending (for Phase B)."""
         return [e for e in self.load_entries() if e.get("pending")]
 
-    def get_past_context(self, ticker: str, n_same: int = 5, n_cross: int = 3) -> str:
-        """Return formatted past context string for agent prompt injection."""
-        entries = [e for e in self.load_entries() if not e.get("pending")]
+    def get_past_context(self, ticker: str, n_same: int = 5, n_cross: int = 3,
+                         before: str | None = None) -> str:
+        """Return formatted past context string for agent prompt injection.
+
+        ``before`` is the trade date of the run asking: only lessons whose
+        outcome was known by then are shown, so a rerun of a past date never
+        sees how its own (or a later) decision turned out.
+        """
+        entries = [e for e in self.load_entries()
+                   if not e.get("pending") and (before is None or self._known_by(e, before))]
         if not entries:
             return ""
 
@@ -253,6 +271,22 @@ class TradingMemoryLog:
                 continue
             kept.append(block)
         return kept
+
+    @staticmethod
+    def _known_by(entry: dict, day: str) -> bool:
+        """True when the entry's holding period had ended by ``day``.
+
+        The tag gives the period in trading sessions ("21d"); a calendar span
+        of 7/5 of that plus 4 days covers weekends and holidays.
+        """
+        try:
+            start = date.fromisoformat(str(entry["date"])[:10])
+            limit = date.fromisoformat(str(day)[:10])
+        except (KeyError, ValueError):
+            return False
+        m = re.match(r"(\d+)d$", str(entry.get("holding") or ""))
+        sessions = int(m.group(1)) if m else 21
+        return start + timedelta(days=int(sessions * 7 / 5) + 4) <= limit
 
     def _parse_entry(self, raw: str) -> dict | None:
         lines = raw.strip().splitlines()

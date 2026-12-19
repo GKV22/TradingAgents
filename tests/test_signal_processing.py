@@ -50,8 +50,10 @@ class TestParseRating:
         )
         assert parse_rating(text) == "Sell"
 
-    def test_no_rating_returns_default(self):
-        assert parse_rating("No clear directional signal at this time.") == "Hold"
+    def test_no_rating_is_reported_as_unknown_not_hold(self):
+        # A decision that cannot be read must not be passed off as a Hold call.
+        assert parse_rating("No clear directional signal at this time.") == "Unknown"
+        assert "Unknown" not in RATINGS_5_TIER
 
     def test_no_rating_custom_default(self):
         assert parse_rating("Plain prose.", default="Underweight") == "Underweight"
@@ -84,6 +86,7 @@ class TestSignalProcessor:
         llm.invoke.assert_not_called()
         llm.with_structured_output.assert_not_called()
 
-    def test_default_when_no_rating_present(self):
+    def test_unknown_when_no_rating_present(self):
         sp = SignalProcessor()
-        assert sp.process_signal("Plain prose without a recommendation.") == "Hold"
+        assert sp.process_signal("Plain prose without a recommendation.") == "Unknown"
+        assert sp.process_signal("") == "Unknown"

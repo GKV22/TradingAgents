@@ -18,10 +18,11 @@ so that:
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 # LLMs sometimes write a placeholder string ("None", "N/A", ...) into an optional
 # numeric field instead of omitting it. Coerce those to None so the structured
@@ -134,8 +135,8 @@ class TraderProposal(BaseModel):
     )
     reasoning: str = Field(
         description=(
-            "The case for this action, anchored in the analysts' reports and "
-            "the research plan. Two to four sentences."
+            "The case for this action, anchored in the research plan and the "
+            "fact sheet. Two to four sentences."
         ),
     )
     entry_price: float | None = Field(
@@ -151,10 +152,40 @@ class TraderProposal(BaseModel):
         description="Optional sizing guidance, e.g. '5% of portfolio'.",
     )
 
+    # Set when the model's entry/stop levels were dropped as inconsistent.
+    _level_warning: str | None = PrivateAttr(default=None)
+
     @field_validator("entry_price", "stop_loss", mode="before")
     @classmethod
     def _nullish_float_to_none(cls, v):
         return _coerce_optional_float(v)
+
+    @model_validator(mode="after")
+    def _drop_inconsistent_levels(self):
+        """Never pass through levels that cannot be executed as stated.
+
+        A non-positive price, or a stop on the wrong side of the entry (a
+        Buy/Hold entry is a long entry: stop must be below it; a Sell stop must
+        be above it), is LLM output that would misfire as an order. Drop both
+        levels and record why, rather than failing the structured call.
+        """
+        entry, stop = self.entry_price, self.stop_loss
+        problem = None
+        if any(v is not None and v <= 0 for v in (entry, stop)):
+            problem = "a non-positive price"
+        elif entry is not None and stop is not None:
+            if self.action == TraderAction.SELL and stop <= entry:
+                problem = f"a Sell stop ({stop}) at or below entry ({entry})"
+            elif self.action != TraderAction.SELL and stop >= entry:
+                problem = f"a long stop ({stop}) at or above entry ({entry})"
+        if problem:
+            self._level_warning = (
+                f"Entry/stop levels removed: the model proposed {problem}. "
+                "Set levels from the market report before acting."
+            )
+            self.entry_price = None
+            self.stop_loss = None
+        return self
 
 
 def render_trader_proposal(proposal: TraderProposal) -> str:
@@ -173,6 +204,8 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
         parts.extend(["", f"**Entry Price**: {proposal.entry_price}"])
     if proposal.stop_loss is not None:
         parts.extend(["", f"**Stop Loss**: {proposal.stop_loss}"])
+    if proposal._level_warning:
+        parts.extend(["", f"**Level Check**: {proposal._level_warning}"])
     if proposal.position_sizing:
         parts.extend(["", f"**Position Sizing**: {proposal.position_sizing}"])
     parts.extend(
@@ -200,8 +233,10 @@ class PortfolioDecision(BaseModel):
 
     rating: PortfolioRating = Field(
         description=(
-            "The final position rating. Exactly one of Buy / Overweight / Hold / "
-            "Underweight / Sell, picked based on the analysts' debate."
+            "The final rating: the call for new money, i.e. for someone deciding "
+            "whether to buy this instrument now. Exactly one of Buy / Overweight / "
+            "Hold / Underweight / Sell, picked based on the analysts' debate. Advice "
+            "for existing holders belongs in the Decision section, not here."
         ),
     )
     executive_summary: str = Field(
@@ -214,9 +249,11 @@ class PortfolioDecision(BaseModel):
     )
     investment_thesis: str = Field(
         description=(
-            "Must follow this exact five-section structure in markdown:\n\n"
+            "Must follow this exact five-section structure in markdown. Use markdown "
+            "pipe tables, never HTML tags, and put each heading on its own line:\n\n"
             "## 1. Verified Facts\n"
-            "A table of confirmed values pulled directly from analyst reports: "
+            "A table of confirmed values, taken from the fact sheet where it has "
+            "them, otherwise from the plans and the debate: "
             "current price, 50-day SMA, 200-day SMA, 52-week high/low, "
             "trailing EPS (GAAP), forward EPS (source and basis), "
             "forward P/E, PEG (with growth rate cited), revenue (TTM), "
@@ -239,12 +276,24 @@ class PortfolioDecision(BaseModel):
             "not a fixed percentage), technical invalidation (ATR-based or named zone, "
             "not a tight noise stop), fundamental invalidation (specific metrics and thresholds).\n\n"
             "## 5. Data Quality Report\n"
-            "List any contradictions found across analyst reports (e.g. SMA labels "
-            "vs values, margin figures that do not reconcile), unverified assumptions "
-            "presented as facts, missing data (FRED unavailable, no consensus EPS, etc.), "
-            "and an overall reliability assessment. If core numbers do not reconcile, "
-            "set a DO-NOT-TRADE flag and explain why."
+            "List any contradictions found across the fact sheet, the plans and the "
+            "debate (e.g. SMA labels vs values, margin figures that do not reconcile), "
+            "unverified assumptions presented as facts, missing data (FRED unavailable, "
+            "no consensus EPS, etc.), and an overall reliability assessment. If core "
+            "numbers do not reconcile, set the do_not_trade field and give the reason."
         ),
+    )
+    do_not_trade: bool = Field(
+        default=False,
+        description=(
+            "True when core figures do not reconcile, so the analysis cannot support "
+            "acting on the rating. The rating still states the direction the "
+            "remaining evidence points."
+        ),
+    )
+    do_not_trade_reason: str | None = Field(
+        default=None,
+        description="When do_not_trade is true: which figures do not reconcile, in one or two sentences.",
     )
     price_target: float | None = Field(
         default=None,
@@ -261,6 +310,51 @@ class PortfolioDecision(BaseModel):
         return _coerce_optional_float(v)
 
 
+_HTML_TABLE = re.compile(r"(?is)<table\b.*?</table>")
+_HTML_ROW = re.compile(r"(?is)<tr\b[^>]*>(.*?)</tr>")
+_HTML_CELL = re.compile(r"(?is)<t([hd])\b[^>]*>(.*?)</t[hd]>")
+_HTML_TAG = re.compile(r"<[^>]+>")
+_INLINE_HEADING = re.compile(r"(?<=\S)[ \t]+(#{2,4} )")
+_INDENTED_HEADING = re.compile(r"(?m)^[ \t]+(#{2,4} )")
+# The thesis section titles are fixed by the schema, so a title followed by
+# body text on the same line can be split exactly.
+_TITLE_THEN_BODY = re.compile(
+    r"(?m)^(#{2,4} \d\. (?:Verified Facts|Disputed Assumptions|Scenario Model|Decision"
+    r"|Data Quality Report))[ \t]+(?=\S)")
+_INLINE_LIST_ITEM = re.compile(r"(?<=[.!?:])[ \t]+(\d{1,2}\. )(?=[A-Z])")
+
+
+def _html_table_to_markdown(match: re.Match) -> str:
+    rows = []
+    for row in _HTML_ROW.findall(match.group(0)):
+        cells = [" ".join(_HTML_TAG.sub(" ", c).split()).replace("|", "/")
+                 for _, c in _HTML_CELL.findall(row)]
+        if cells:
+            rows.append(cells)
+    if not rows:
+        return match.group(0)
+    width = max(len(r) for r in rows)
+    rows = [r + [""] * (width - len(r)) for r in rows]
+    lines = ["| " + " | ".join(rows[0]) + " |", "|" + "---|" * width]
+    lines += ["| " + " | ".join(r) + " |" for r in rows[1:]]
+    return "\n\n" + "\n".join(lines) + "\n\n"
+
+
+def tidy_markdown(text: str) -> str:
+    """Make model-written markdown render: HTML tables become pipe tables and
+    headings run into a paragraph get their own line. Reports render with raw
+    HTML disabled, so an HTML table would otherwise print as literal tags."""
+    text = _HTML_TABLE.sub(_html_table_to_markdown, text)
+    text = _INLINE_HEADING.sub(r"\n\n\1", text)
+    text = _INDENTED_HEADING.sub(r"\1", text)
+    text = _TITLE_THEN_BODY.sub(r"\1\n\n", text)
+    text = "\n".join(line if line.lstrip().startswith("|") else _INLINE_LIST_ITEM.sub(r"\n\1", line)
+                     for line in text.split("\n"))
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n\n[ \t]+", "\n\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 def render_pm_decision(decision: PortfolioDecision) -> str:
     """Render a PortfolioDecision back to the markdown shape the rest of the system expects.
 
@@ -269,12 +363,16 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
     ``**Executive Summary**``, ``**Investment Thesis**``) that downstream
     parsers and the report writers already handle.
     """
-    parts = [
-        f"**Rating**: {decision.rating.value}",
-        "",
+    parts = [f"**Rating**: {decision.rating.value}", ""]
+    if decision.do_not_trade:
+        reason = (decision.do_not_trade_reason or "core figures do not reconcile").strip()
+        parts += [f"**DO NOT TRADE**: {reason}", ""]
+    parts += [
         f"**Executive Summary**: {decision.executive_summary}",
         "",
-        f"**Investment Thesis**: {decision.investment_thesis}",
+        "**Investment Thesis**:",
+        "",
+        tidy_markdown(decision.investment_thesis),
     ]
     if decision.price_target is not None:
         parts.extend(["", f"**Price Target**: {decision.price_target}"])

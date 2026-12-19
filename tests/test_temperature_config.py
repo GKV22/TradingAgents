@@ -31,13 +31,29 @@ class TestTemperatureForwarding:
         ).get_llm()
         assert llm.temperature == 0.0
 
-    def test_temperature_omitted_leaves_provider_default(self):
-        # Not passing temperature must not force it to a value.
-        llm = create_llm_client(
-            provider="openai", model="gpt-4.1", api_key="placeholder"
-        ).get_llm()
-        # langchain's default is unset/None, not 0.0
-        assert llm.temperature is None
+    @pytest.mark.parametrize("provider,model", [
+        ("openai", "gpt-4.1"),
+        ("openai", "gpt-4.1-mini"),
+        ("google", "gemini-2.5-flash"),
+    ])
+    def test_unset_temperature_is_zero_where_the_model_honours_it(self, provider, model):
+        # Analysis should repeat: the same inputs should give the same call.
+        llm = create_llm_client(provider=provider, model=model, api_key="placeholder").get_llm()
+        assert llm.temperature == 0.0
+
+    @pytest.mark.parametrize("provider,model", [
+        ("openai", "gpt-5.2"),               # reasoning model: temperature rejected or ignored
+        ("anthropic", "claude-opus-5-5"),    # Claude 4.7+ rejects sampling parameters
+        ("anthropic", "claude-sonnet-4-6"),  # API version 2026-10-21 rejects them on every model
+        ("google", "gemini-3.5-flash"),      # Gemini 3 is tuned for its default of 1.0
+        ("deepseek", "deepseek-chat"),       # other providers keep their own default
+    ])
+    def test_unset_temperature_leaves_provider_default_elsewhere(self, provider, model):
+        llm = create_llm_client(provider=provider, model=model, api_key="placeholder").get_llm()
+        # The default is the installed library's: langchain-google-genai, for
+        # one, reports 1.0 for Gemini 3 in some releases and None in others.
+        provider_default = type(llm)(model=model, api_key="placeholder").temperature
+        assert llm.temperature == provider_default
 
 
 @pytest.mark.unit

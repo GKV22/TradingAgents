@@ -1,5 +1,6 @@
 # TradingAgents/graph/trading_graph.py
 
+import functools
 import json
 import logging
 import os
@@ -29,10 +30,11 @@ from tradingagents.agents.utils.agent_utils import (
 )
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.dataflows.config import set_config
+from tradingagents.dataflows.fact_sheet import build_fact_sheet
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.llm_clients import create_llm_client
-from tradingagents.policy_store import load_approved_policies
+from tradingagents.policy_store import policy_tags_for_identity, select_approved_policies
 from tradingagents.reporting import write_report_tree
 
 from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
@@ -43,6 +45,28 @@ from .setup import GraphSetup
 from .signal_processing import SignalProcessor
 
 logger = logging.getLogger(__name__)
+
+
+@functools.lru_cache(maxsize=1)
+def _code_version() -> str:
+    """Short git commit of this checkout, "+changes" when the tree is edited;
+    the package version when git is unavailable."""
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[2]
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=repo, timeout=5,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                               cwd=repo, timeout=5, capture_output=True, text=True).stdout.strip()
+        return sha + ("+changes" if dirty else "")
+    except Exception:  # noqa: BLE001 — not a git checkout (installed package)
+        try:
+            from importlib.metadata import version
+
+            return "tradingagents " + version("tradingagents")
+        except Exception:  # noqa: BLE001
+            return "unknown"
 
 
 def _coerce_max_retries(value):
@@ -127,23 +151,21 @@ class TradingAgentsGraph:
             "base_url": self.config.get("backend_url"),
         }
         agent_llms_cfg = self.config.get("agent_llms") or {}
-        role_llms = {
-            "analysts": self._build_role_llm(agent_llms_cfg.get("analysts", default_quick)),
-            "bull_researcher": self._build_role_llm(
-                agent_llms_cfg.get("bull_researcher", default_quick)
-            ),
-            "bear_researcher": self._build_role_llm(
-                agent_llms_cfg.get("bear_researcher", default_quick)
-            ),
-            "research_manager": self._build_role_llm(
-                agent_llms_cfg.get("research_manager", default_deep)
-            ),
-            "trader": self._build_role_llm(agent_llms_cfg.get("trader", default_quick)),
-            "debators": self._build_role_llm(agent_llms_cfg.get("debators", default_quick)),
-            "portfolio_manager": self._build_role_llm(
-                agent_llms_cfg.get("portfolio_manager", default_deep)
+        # Kept so each run can record which model played which role.
+        self.role_llm_configs = {
+            "analysts": agent_llms_cfg.get("analysts", default_quick),
+            "bull_researcher": agent_llms_cfg.get("bull_researcher", default_quick),
+            "bear_researcher": agent_llms_cfg.get("bear_researcher", default_quick),
+            "research_manager": agent_llms_cfg.get("research_manager", default_deep),
+            "trader": agent_llms_cfg.get("trader", default_quick),
+            "debators": agent_llms_cfg.get("debators", default_quick),
+            "portfolio_manager": agent_llms_cfg.get("portfolio_manager", default_deep),
+            # Falls back to the PM's model when unset, matching prior behaviour.
+            "report_critic": agent_llms_cfg.get(
+                "report_critic", agent_llms_cfg.get("portfolio_manager", default_deep)
             ),
         }
+        role_llms = {role: self._build_role_llm(cfg) for role, cfg in self.role_llm_configs.items()}
 
         self.memory_log = TradingMemoryLog(self.config)
 
@@ -213,6 +235,10 @@ class TradingAgentsGraph:
         if max_retries is not None and max_retries != "":
             kwargs["max_retries"] = _coerce_max_retries(max_retries)
 
+        timeout = self.config.get("llm_timeout")
+        if timeout is not None and timeout != "":
+            kwargs["timeout"] = float(timeout)
+
         return kwargs
 
     def _build_role_llm(self, role_cfg: dict) -> Any:
@@ -242,6 +268,10 @@ class TradingAgentsGraph:
         max_retries = self.config.get("llm_max_retries")
         if max_retries is not None and max_retries != "":
             kwargs["max_retries"] = _coerce_max_retries(max_retries)
+
+        timeout = self.config.get("llm_timeout")
+        if timeout is not None and timeout != "":
+            kwargs["timeout"] = float(timeout)
 
         if self.callbacks:
             kwargs["callbacks"] = self.callbacks
@@ -321,10 +351,15 @@ class TradingAgentsGraph:
         self,
         ticker: str,
         trade_date: str,
-        holding_days: int = 5,
+        holding_days: int = 21,
         benchmark: str = "SPY",
     ) -> tuple[float | None, float | None, int | None]:
         """Fetch raw and alpha return for ticker over holding_days from trade_date.
+
+        ``holding_days`` counts trading days; 21 is about a calendar month, the
+        same first horizon the web case files score. An outcome is returned only
+        once the full period has traded: a lesson drawn from two or three days
+        of prices would teach the agents noise.
 
         ``benchmark`` is the index used as the alpha baseline (resolved by the
         caller via ``_resolve_benchmark``). Returns ``(raw_return, alpha_return,
@@ -335,7 +370,8 @@ class TradingAgentsGraph:
 
         try:
             start = datetime.strptime(trade_date, "%Y-%m-%d")
-            end = start + timedelta(days=holding_days + 7)  # buffer for weekends/holidays
+            # Calendar days enough to cover the trading days plus weekends/holidays.
+            end = start + timedelta(days=int(holding_days * 7 / 5) + 10)
             end_str = end.strftime("%Y-%m-%d")
 
             # Normalize so the realized-return lookup hits the same instrument
@@ -344,10 +380,10 @@ class TradingAgentsGraph:
             stock = yf.Ticker(normalize_symbol(ticker)).history(start=trade_date, end=end_str)
             bench = yf.Ticker(benchmark).history(start=trade_date, end=end_str)
 
-            if len(stock) < 2 or len(bench) < 2:
-                return None, None, None
+            if len(stock) <= holding_days or len(bench) <= holding_days:
+                return None, None, None  # period not over yet — try again next run
 
-            actual_days = min(holding_days, len(stock) - 1, len(bench) - 1)
+            actual_days = holding_days
             raw = float(
                 (stock["Close"].iloc[actual_days] - stock["Close"].iloc[0]) / stock["Close"].iloc[0]
             )
@@ -422,6 +458,27 @@ class TradingAgentsGraph:
         identity = resolve_instrument_identity(ticker)
         return build_instrument_context(ticker, asset_type, identity)
 
+    def build_initial_state(self, ticker: str, trade_date, asset_type: str = "stock") -> dict:
+        """Build the graph's initial state with identity, past context and policies.
+
+        The single entry point for every caller (propagate, CLI, web UI) so no
+        path silently drops the resolved identity, the memory-log context, the
+        sector-scoped approved policies, or the shared fact sheet.
+        """
+        identity = resolve_instrument_identity(ticker)
+        policy_tags = policy_tags_for_identity(identity, asset_type)
+        # Kept so the report and case file can say which rules shaped this run.
+        self.last_policy_selection = select_approved_policies(applies_to=policy_tags)
+        return self.propagator.create_initial_state(
+            ticker,
+            trade_date,
+            asset_type=asset_type,
+            past_context=self.memory_log.get_past_context(ticker, before=str(trade_date)),
+            instrument_context=build_instrument_context(ticker, asset_type, identity),
+            research_policies=self.last_policy_selection.text,
+            fact_sheet=build_fact_sheet(ticker, str(trade_date), asset_type),
+        )
+
     def _run_signature(self, asset_type: str) -> str:
         """Graph-shape inputs that must invalidate a checkpoint if changed.
 
@@ -448,10 +505,7 @@ class TradingAgentsGraph:
         a per-ticker SqliteSaver so a crashed run can resume from the last
         successful node on a subsequent invocation with the same ticker+date.
         """
-        self.ticker = company_name
-
-        # Resolve any pending memory-log entries for this ticker before the pipeline runs.
-        self._resolve_pending_entries(company_name)
+        init_agent_state = self.prepare_run(company_name, trade_date, asset_type)
 
         # Recompile with a checkpointer if the user opted in.
         if self.config.get("checkpoint_enabled"):
@@ -471,7 +525,7 @@ class TradingAgentsGraph:
                 logger.info("Starting fresh for %s on %s", company_name, trade_date)
 
         try:
-            return self._run_graph(company_name, trade_date, asset_type=asset_type)
+            return self._run_graph(company_name, trade_date, init_agent_state, asset_type=asset_type)
         finally:
             if self._checkpointer_ctx is not None:
                 self._checkpointer_ctx.__exit__(None, None, None)
@@ -493,21 +547,47 @@ class TradingAgentsGraph:
             )
         return write_report_tree(final_state, ticker, save_path)
 
-    def _run_graph(self, company_name, trade_date, asset_type: str = "stock"):
+    def prepare_run(self, company_name, trade_date, asset_type: str = "stock") -> dict:
+        """Start a run the same way on every path (CLI, propagate, web UI).
+
+        Scores earlier same-ticker decisions first (best-effort: a price-feed
+        failure must not block the run), then builds the initial state.
+        """
+        self.ticker = company_name
+        try:
+            self._resolve_pending_entries(company_name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Earlier %s decisions not scored (will retry next run): %s",
+                           company_name, exc)
+        return self.build_initial_state(company_name, trade_date, asset_type)
+
+    def record_run(self, company_name, trade_date, final_state: dict) -> None:
+        """Finish a run the same way on every path: keep and log the final
+        state, and store the decision for a lesson once its outcome is known."""
+        self.curr_state = final_state
+        self._log_state(trade_date, final_state)
+        decision = final_state.get("final_trade_decision")
+        if decision:
+            self.memory_log.store_decision(
+                ticker=company_name, trade_date=trade_date, final_trade_decision=decision)
+
+    def run_stamp(self) -> dict:
+        """What produced this run: code version, model per role, temperature and
+        the approved rules given to the agents (and any left out)."""
+        selection = getattr(self, "last_policy_selection", None)
+        return {
+            "code_version": _code_version(),
+            "models": {role: f"{cfg.get('provider')}:{cfg.get('model')}"
+                       for role, cfg in self.role_llm_configs.items()},
+            "temperature": self.config.get("temperature"),
+            "rules_used": list(getattr(selection, "used", [])),
+            "rules_dropped": list(getattr(selection, "dropped", [])),
+            "rules_unreadable": list(getattr(selection, "unreadable", [])),
+        }
+
+    def _run_graph(self, company_name, trade_date, init_agent_state: dict,
+                   asset_type: str = "stock"):
         """Execute the graph and write the resulting state to disk and memory log."""
-        # Initialize state — inject memory log context for PM and the
-        # deterministically resolved instrument identity for all agents.
-        past_context = self.memory_log.get_past_context(company_name)
-        instrument_context = self.resolve_instrument_context(company_name, asset_type)
-        research_policies = load_approved_policies()
-        init_agent_state = self.propagator.create_initial_state(
-            company_name,
-            trade_date,
-            asset_type=asset_type,
-            past_context=past_context,
-            instrument_context=instrument_context,
-            research_policies=research_policies,
-        )
         args = self.propagator.get_graph_args()
 
         # Inject thread_id so same ticker+date+graph-shape resumes; a different
@@ -538,18 +618,7 @@ class TradingAgentsGraph:
         else:
             final_state = self.graph.invoke(init_agent_state, **args)
 
-        # Store current state for reflection.
-        self.curr_state = final_state
-
-        # Log state to disk.
-        self._log_state(trade_date, final_state)
-
-        # Store decision for deferred reflection on the next same-ticker run.
-        self.memory_log.store_decision(
-            ticker=company_name,
-            trade_date=trade_date,
-            final_trade_decision=final_state["final_trade_decision"],
-        )
+        self.record_run(company_name, trade_date, final_state)
 
         # Clear checkpoint on successful completion to avoid stale state.
         if self.config.get("checkpoint_enabled"):
@@ -588,6 +657,8 @@ class TradingAgentsGraph:
             },
             "investment_plan": final_state["investment_plan"],
             "final_trade_decision": final_state["final_trade_decision"],
+            "fact_sheet": final_state.get("fact_sheet", ""),
+            "run": self.run_stamp(),
         }
 
         # Save to file. Reject ticker values that would escape the

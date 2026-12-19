@@ -29,6 +29,7 @@ dependencies = [
     "setuptools>=80.9.0",
     "stockstats>=0.6.5",
     "tqdm>=4.67.1",
+    "truststore>=0.10.0",
     "typing-extensions>=4.14.0",
     "yfinance>=1.4.1",
     "pydantic>=2.0",
@@ -39,6 +40,13 @@ dev = [
     "ruff>=0.15",
     "pytest>=8.0",
     "pytest-subtests>=0.13",
+    # The web app's tests import it (see the web extra below).
+    "fastapi>=0.115",
+]
+# Web UI (web/server.py): pip install "tradingagents[web]".
+web = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
 ]
 # Amazon Bedrock support (AWS SigV4 auth + boto3). Optional so the core install
 # stays lean: pip install "tradingagents[bedrock]".

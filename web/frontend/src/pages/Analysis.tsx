@@ -88,7 +88,10 @@ function fmt(seconds: number): string {
 }
 
 export default function Analysis() {
-  const today = new Date().toISOString().split('T')[0]
+  // Local calendar date: toISOString() is UTC, which is already "tomorrow" on a
+  // US evening and the server refuses future dates.
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
   const [ticker, setTicker] = useState('')
   const [date, setDate] = useState(today)
   const [running, setRunning] = useState(false)
@@ -100,6 +103,8 @@ export default function Analysis() {
   const [elapsed, setElapsed] = useState(0)
   const [evaluation, setEvaluation] = useState<{ verdict: string; new_rules: number } | null>(null)
   const [savedPath, setSavedPath] = useState<string | null>(null)
+  // How the run ended, for the status label and the printed header.
+  const [outcome, setOutcome] = useState<{ kind: 'complete' | 'failed' | 'stopped'; decision?: string } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -140,7 +145,7 @@ export default function Analysis() {
     if (!ticker.trim()) { setError('Enter a ticker symbol'); return }
     const sym = ticker.trim().toUpperCase()
     setError(null); setSections([]); setStatuses({}); setStats(null)
-    setEvaluation(null); setSavedPath(null)
+    setEvaluation(null); setSavedPath(null); setOutcome(null)
     setDone(false); setElapsed(0); setRunning(true)
     runLabel.current = `${sym} — ${date}`
     timerRef.current = setInterval(() => setElapsed(e => e + 1), 1000)
@@ -172,7 +177,7 @@ export default function Analysis() {
           try {
             const ev = JSON.parse(line.slice(6)) as Record<string, unknown>
             handleEvent(ev)
-            if (ev.type === 'complete' || ev.type === 'error') {
+            if (ev.type === 'complete') {
               setStatuses(prev => {
                 const next = { ...prev }
                 for (const k of Object.keys(next)) {
@@ -180,6 +185,12 @@ export default function Analysis() {
                 }
                 return next
               })
+              setOutcome({ kind: 'complete', decision: ev.decision as string | undefined })
+              stopTimer(); setRunning(false); setDone(true); return
+            }
+            if (ev.type === 'error') {
+              // Agents that were working did not finish: leave them as they were.
+              setOutcome({ kind: 'failed' })
               stopTimer(); setRunning(false); setDone(true); return
             }
           } catch { /* ignore malformed line */ }
@@ -195,6 +206,7 @@ export default function Analysis() {
   const stop = async () => {
     abortRef.current?.abort()
     await fetch('/api/stop', { method: 'POST' }).catch(() => {})
+    setOutcome({ kind: 'stopped' }); setDone(true)
     stopTimer(); setRunning(false)
   }
 
@@ -251,6 +263,8 @@ export default function Analysis() {
               <span className="status-label">
                 {running
                   ? (activeAgent ? activeAgent : 'Starting…')
+                  : outcome?.kind === 'failed' ? 'Failed — see the error above'
+                  : outcome?.kind === 'stopped' ? 'Stopped — this report is incomplete'
                   : `Complete — ${completedCount} agents`}
               </span>
             </div>
@@ -303,6 +317,13 @@ export default function Analysis() {
         <div className="print-header print-only">
           <h1 className="print-title">{runLabel.current}</h1>
           <p className="print-meta">Generated {new Date().toLocaleString()} · Duration {fmt(elapsed)}</p>
+          <p className="print-meta">
+            {outcome?.kind === 'complete'
+              ? `Decision: ${outcome.decision ?? 'not read'} (the saved PDF lists any missing sections)`
+              : outcome?.kind === 'failed' ? 'Incomplete — the run failed'
+              : outcome?.kind === 'stopped' ? 'Incomplete — the run was stopped'
+              : 'Incomplete — the run is still in progress'}
+          </p>
           <hr />
         </div>
       )}

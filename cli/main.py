@@ -50,6 +50,10 @@ from tradingagents.graph.analyst_execution import (
 )
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.reporting import write_report_tree
+from tradingagents.tls import use_system_trust_store
+
+# Trust the OS certificate store (antivirus HTTPS scanning, e.g. Norton).
+use_system_trust_store()
 
 console = Console()
 
@@ -1111,17 +1115,14 @@ def run_analysis(checkpoint: bool | None = None):
         update_display(layout, spinner_text, stats_handler=stats_handler, start_time=start_time)
 
         # Initialize state and get graph args with callbacks.
-        # Resolve the instrument identity once here so all agents anchor to
-        # the real company (#814); the CLI builds state directly rather than
-        # going through propagate(), so this must happen on the CLI path too.
-        instrument_context = graph.resolve_instrument_context(
-            selections["ticker"], selections["asset_type"]
-        )
-        init_agent_state = graph.propagator.create_initial_state(
+        # The CLI streams the graph itself rather than going through
+        # propagate(), so start the run the same way: score earlier decisions,
+        # then the shared state (identity #814, memory-log context,
+        # sector-scoped rules, fact sheet).
+        init_agent_state = graph.prepare_run(
             selections["ticker"],
             selections["analysis_date"],
-            asset_type=selections["asset_type"],
-            instrument_context=instrument_context,
+            selections["asset_type"],
         )
         # Pass callbacks to graph config for tool execution tracking
         # (LLM tracking is handled separately via LLM constructor)
@@ -1236,6 +1237,13 @@ def run_analysis(checkpoint: bool | None = None):
         final_state = {}
         for chunk in trace:
             final_state.update(chunk)
+
+        # Finish the run the same way as every other path: state log and the
+        # decision stored for a lesson once its outcome is known.
+        try:
+            graph.record_run(selections["ticker"], selections["analysis_date"], final_state)
+        except Exception as exc:  # noqa: BLE001 — never lose the report over logging
+            message_buffer.add_message("System", f"Run not recorded: {exc}")
 
         # Update all agent statuses to completed
         for agent in message_buffer.agent_status:
