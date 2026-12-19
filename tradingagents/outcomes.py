@@ -52,6 +52,9 @@ def _window(case, review, prices):
     stock, market = prices[case["ticker"]], prices[case["benchmark"]]
     sessions = sorted(d for d in stock.keys() & market.keys()
                       if day < d <= until and valid_price(stock[d]) and valid_price(market[d]))
+    observed = {d for d in stock.keys() | market.keys() if day < d <= until}
+    if set(sessions) != observed:
+        raise LookupError("unmatched stock or benchmark session")
     if len(sessions) < 2 or (sessions[0] - day).days > 4 or (until - sessions[-1]).days > 4:
         raise LookupError("missing matched entry or review session")
     if any((b - a).days > 5 for a, b in zip(sessions, sessions[1:], strict=False)):
@@ -82,7 +85,11 @@ def _window(case, review, prices):
     long = case["eligible"] and case["rating"] in ("Buy", "Overweight", "Strong Buy")
     cost = ctx.get("cost_bps")
     result["net_return_pct"] = result["net_excess_pct"] = None
-    if long and not ctx.get("entry_trigger") and (cost == 0 or valid_price(cost)):
+    # Simulate only an explicit next-close mandate. Never infer a fill
+    # from a manager price, a threshold touched later or an unmet trigger.
+    can_model = (ctx.get("fill_convention") == "next_matched_close"
+                 and ctx.get("entry_price") is None and not ctx.get("entry_trigger"))
+    if long and can_model and type(cost) in (int, float) and (cost == 0 or valid_price(cost)):
         result["net_return_pct"] = round(ret - cost / 100, 6)
         result["net_excess_pct"] = round(result["net_return_pct"] - bench, 6)
     # Only compare levels expressed on the same adjusted basis. These are

@@ -693,6 +693,10 @@ class TradingAgentsGraph:
                        sector_benchmark=sector_for(facts.get("sector"), bench),
                        industry=facts.get("industry"), cost_bps=self.config.get("cost_bps"), target=valuation.get("weighted_value"),
                        stop=pm.get("stop_loss"), entry_trigger=pm.get("entry_trigger"),
+                       fill_convention=self.config.get("fill_convention"),
+                       level_basis=self.config.get("level_basis"),
+                       baseline_ratings={"financial_screen": valuation["suggested_rating"]}
+                       if valuation.get("suggested_rating") else {},
                        entry_price=pm.get("entry_price"), mode=self.config.get("research_mode", "full"),
                        agent_ratings={k: parse_rating(state[k]) for k in r["sections"]
                                       if state.get(k) and k != "final_trade_decision"})
