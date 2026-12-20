@@ -18,6 +18,7 @@ from markdown_it import MarkdownIt
 
 from tradingagents.agents.utils.rating import UNKNOWN_RATING
 from tradingagents.privacy import redact
+from web.paths import analysis_date
 
 DEFAULT_REPORTS_DIR = Path.home() / ".tradingagents" / "reports"
 _EDGE_PATHS = (
@@ -46,7 +47,7 @@ def reports_dir() -> Path:
 def _unique(path: Path) -> Path:
     """Don't overwrite an earlier run of the same ticker and date: add (2), (3), ..."""
     candidate, n = path, 2
-    while candidate.exists():
+    while candidate.is_symlink() or candidate.exists():
         candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
         n += 1
     return candidate
@@ -108,6 +109,7 @@ def save_report(
     ``expected`` lists the section titles this run should have produced; any
     that are absent or empty are named in the header.
     """
+    analysis_date(ticker, date)
     title = f"TradingAgents — {ticker} {date}"
     present = {t for t, c in sections if (c or "").strip() and "[INCOMPLETE REPORT:" not in c.upper()}
     missing = [t for t in (expected or []) if t not in present]

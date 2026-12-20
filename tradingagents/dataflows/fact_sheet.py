@@ -328,7 +328,13 @@ def _sec_section(sheet: _Sheet, snap: dict, ev: float | None, as_of: date,
                   f"ended {lf['period_end']}, filed {lf['filed']}")
 
     all_quarters = snap.get("quarters") or []
-    if _revenue_disagrees(sheet, all_quarters, vendor_revenue or {}):
+    latest_end = (lf or {}).get("period_end")
+    quarter_end = all_quarters[-1]["end"] if all_quarters else None
+    conflicts = any(fm.revenue_alternatives(snap.get("financial_inputs") or {}, as_of, end)
+                    for end in {latest_end, quarter_end} if end)
+    if conflicts:
+        sheet.gaps.append("Competing SEC revenue definitions. Revenue and dependent ratios withheld.")
+    if conflicts or _revenue_disagrees(sheet, all_quarters, vendor_revenue or {}):
         sheet.revenue_conflict = True
         all_quarters = []
     quarters = all_quarters[-5:]
@@ -709,9 +715,19 @@ def _financial_summary(sheet, facts, ctx, info, snap, as_of, currency):
     end = (snap.get("latest_filing") or {}).get("period_end")
     financial = _funded_by_liabilities(snap.get("sic"), str(info.get("industry") or ""))
     frozen = snap.get("financial_inputs", {})
+    foreign = snap.get("annual_ifrs", [])
+    if foreign:
+        sheet.section("IFRS annual disclosures (context only, no TTM or ADR conversion)")
+        for row in foreign:
+            status = "stale, excluded" if row["stale"] else "annual only"
+            sheet.add(f'{row["concept"]} {row["currency"]} {row["amount"]:,.0f} | FY {row["period_end"]} | filed {row["filed"]} | {row["accession"]} | {status}')
     metrics = fm.calculate(frozen, as_of, end, financial)
     reasons = []
-    if getattr(sheet, "revenue_conflict", False):
+    alternatives = fm.revenue_alternatives(frozen, as_of, end)
+    if alternatives:
+        sheet.gaps.append("Reconcile SEC revenue definitions before valuation: " + ", ".join(
+            f"{tag} USD {value:,.0f}" for tag, value in alternatives.items()))
+    if alternatives or getattr(sheet, "revenue_conflict", False):
         for key in ("revenue", "revenue_growth", "gross_margin", "operating_margin"):
             metrics.pop(key, None)
         reasons.append("disputed revenue")
@@ -786,7 +802,7 @@ def _financial_summary(sheet, facts, ctx, info, snap, as_of, currency):
                  shares=shares, diluted_shares=diluted, ev=ctx.get("ev"), net_cash=ctx.get("net_cash"),
                  debt=ctx.get("debt"), preferred=ctx.get("preferred"), minority=ctx.get("minority"),
                  period_end=end.isoformat() if end else None, metrics=metrics, blocked=bool(reasons),
-                 reasons=reasons, sources={"SEC US-GAAP": frozen, "SEC CIK": snap.get("cik"),
+                 reasons=reasons, sources={"IFRS annual": foreign, "SEC US-GAAP": frozen, "SEC CIK": snap.get("cik"),
                  "Yahoo Finance": vendor, "adjusted_prices": ctx.get("bars", []),
                  "observed_at": datetime.now().astimezone().isoformat(), "scale": 1,
                  "share_basis": "ordinary outstanding, diluted weighted-average for EPS proxy"})

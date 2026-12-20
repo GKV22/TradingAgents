@@ -1,4 +1,5 @@
 """Reproducible SEC calculations. Monetary values are whole USD, ratios are fractions."""
+import math
 from datetime import date, timedelta
 
 import pandas as pd
@@ -122,3 +123,62 @@ def risk(frame, benchmark=None):
               - pd.concat([bars["Low"], previous], axis=1).min(axis=1))
         values["atr_simple_14"] = float(tr.iloc[1:].mean())
     return values
+
+
+def revenue_alternatives(frozen, as_of, end):
+    """Different filing concepts can refer to different definitions of revenue."""
+    matches = {}
+    for tag in sec.REVENUE_CONCEPTS:
+        value = sec.ttm_flow(frozen, (tag,), as_of)
+        if value and value["end"] == end:
+            matches[tag] = value["value"]
+    return matches if len(set(matches.values())) > 1 else {}
+
+
+def evidence_panel(frozen, as_of, end, financial=False):
+    """Only present comparable, dated supplemental measures. Never guess missing inputs."""
+    metrics = calculate(frozen, as_of, end, financial)
+    conflicts = revenue_alternatives(frozen, as_of, end)
+    if conflicts:
+        for key in ("revenue", "revenue_growth", "gross_margin", "operating_margin"):
+            metrics.pop(key, None)
+    labels = {
+        "revenue_growth": "Revenue growth YoY",
+        "earnings_growth": "Earnings growth YoY",
+        "roe": "Return on average equity",
+        "gross_margin": "Gross margin",
+        "operating_margin": "Operating margin",
+        "fcf_conversion": "FCF conversion",
+    }
+    amounts = {"earnings": "Net income", "revenue": "Revenue", "equity": "Period-end equity"}
+    if not financial:
+        amounts.update(ocf="Cash from operations", fcf="Free cash flow", sbc="Share-based compensation")
+    values = {k: metrics[k] for k in {**labels, **amounts} if metrics.get(k) is not None}
+    lines = [f"{label} {values[k]:.1%}" for k,label in labels.items() if k in values]
+    lines.extend(f"{label} USD {values[k]/1e6:,.1f}m" for k,label in amounts.items() if k in values)
+    return {"period_end":end.isoformat() if end else None,"basis":"US GAAP","values":values,"revenue_conflicts":conflicts,
+            "summary":" | ".join(lines)}
+
+
+def annual_ifrs(facts, as_of):
+    """Keep foreign annual disclosures separate from USD TTM and ADR valuation."""
+    result=[]
+    for concept in ("Revenue","ProfitLoss","CashFlowsFromUsedInOperatingActivities"):
+        units=facts.get("facts",{}).get("ifrs-full",{}).get(concept,{}).get("units",{})
+        for currency,rows in units.items():
+            if not isinstance(currency,str) or len(currency)!=3 or not currency.isalpha():
+                continue
+            eligible=[]
+            for row in rows:
+                start,end,filed=(sec._d(row.get(k)) for k in ("start","end","filed"))
+                if (start and end and filed and end <= filed <= as_of and 364 <= (end-start).days+1 <= 371
+                        and row.get("form") in ("20-F","20-F/A","40-F","40-F/A") and row.get("accn")
+                        and type(row.get("val")) in (float,int) and math.isfinite(row["val"])):
+                    eligible.append(row)
+            if eligible:
+                last=max(eligible,key=lambda r:(r["end"],r["filed"]))
+                end=sec._d(last["end"])
+                result.append({"concept":concept,"currency":currency,"amount":last["val"],
+                               "period_end":last["end"],"filed":last["filed"],"accession":last["accn"],
+                               "stale":(as_of-end).days>460})
+    return result
