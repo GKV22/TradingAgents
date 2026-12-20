@@ -1,3 +1,4 @@
+from tradingagents.privacy import validate_endpoint
 
 from .base_client import BaseLLMClient
 
@@ -26,7 +27,17 @@ def create_llm_client(
     Raises:
         ValueError: If provider is not supported
     """
+    local_only = kwargs.pop("local_only", False)
+    base_url = validate_endpoint(provider, base_url, local_only)
     provider_lower = provider.lower()
+    if provider_lower in {"ollama", "openai_compatible"}:
+        # Local requests must never follow a redirect to a remote server or
+        # travel through an environment-configured HTTP(S) proxy.
+        import httpx
+
+        kwargs["http_client"] = httpx.Client(trust_env=False, follow_redirects=False)
+        kwargs["http_async_client"] = httpx.AsyncClient(trust_env=False, follow_redirects=False)
+
 
     # Native (non-OpenAI) APIs are matched first so their string check doesn't
     # import the OpenAI client. Everything else is OpenAI-compatible and routes

@@ -7,6 +7,7 @@ from tradingagents.agents.utils.agent_utils import (
     get_income_statement,
     get_instrument_context_from_state,
     get_language_instruction,
+    invoke_tool_analyst,
 )
 
 
@@ -36,10 +37,11 @@ FINANCIAL ACCURACY RULES:
 - For forward EPS or consensus estimates: use only the figure returned by the data tool. If the tool does not return a consensus forward EPS, state "consensus forward EPS not available from fetched data" — do not estimate or infer it.
 - For valuation multiples (PE, PEG, EV/EBITDA): state the exact EPS or EBITDA figure used in the denominator and its period. A PEG ratio is only meaningful if the earnings-growth rate used is explicitly cited and sourced.
 - For margin figures: derive them from the revenue and gross-profit/operating-income figures in the same period — do not state a margin percentage without showing the calculation or confirming it matches the fetched numbers.
+- Earnings calendar: if `get_fundamentals` returns an "Upcoming Earnings" section, report the next earnings date, days until it, and the consensus EPS/revenue (label them as analyst consensus for that quarter, not company guidance). An earnings date within the trading horizon is a scheduled binary event and must be flagged.
 - For guidance: quote management guidance exactly as reported ("raised", "reiterated", "cut" — with the specific figures). Do not paraphrase in a way that changes the characterisation.
 
 Make sure to append a Markdown table at the end of the report listing every key metric with its value, period, and GAAP/adjusted label."""
-            + get_language_instruction(),
+            + get_language_instruction()
         )
 
         prompt = ChatPromptTemplate.from_messages(
@@ -48,10 +50,10 @@ Make sure to append a Markdown table at the end of the report listing every key 
                     "system",
                     "You are a helpful AI assistant, collaborating with other assistants."
                     " Use the provided tools to progress towards answering the question."
-                    " If you are unable to fully answer, that's OK; another assistant with different tools"
-                    " will help where you left off. Execute what you can to make progress."
-                    " If you or any other assistant has the FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** or deliverable,"
-                    " prefix your response with FINAL TRANSACTION PROPOSAL: **BUY/HOLD/SELL** so the team knows to stop."
+                    " Other analysts cover other areas, so complete your own section in full."
+                    " If a tool fails or data is missing, say so plainly rather than estimating."
+                    " Do not give a buy, hold or sell recommendation; the rating is decided later,"
+                    " after the debate, by the Portfolio Manager."
                     " You have access to the following tools: {tool_names}."
                     " Today's date is {current_date}; treat it as 'now' for all analysis and tool-call date ranges. {instrument_context}\n"
                     "{system_message}",
@@ -67,12 +69,7 @@ Make sure to append a Markdown table at the end of the report listing every key 
 
         chain = prompt | llm.bind_tools(tools)
 
-        result = chain.invoke(state["messages"])
-
-        report = ""
-
-        if len(result.tool_calls) == 0:
-            report = result.content
+        result, report = invoke_tool_analyst(chain, state["messages"])
 
         return {
             "messages": [result],

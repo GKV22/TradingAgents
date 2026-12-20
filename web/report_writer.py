@@ -16,12 +16,16 @@ from pathlib import Path
 
 from markdown_it import MarkdownIt
 
+from tradingagents.agents.utils.rating import UNKNOWN_RATING
+from tradingagents.privacy import redact
+from web.paths import analysis_date
+
 DEFAULT_REPORTS_DIR = Path.home() / ".tradingagents" / "reports"
 _EDGE_PATHS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 )
-_md = MarkdownIt("commonmark", {"html": False}).enable("table")
+_md = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
 
 _CSS = """
 body { font-family: Segoe UI, Arial, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem;
@@ -43,10 +47,51 @@ def reports_dir() -> Path:
 def _unique(path: Path) -> Path:
     """Don't overwrite an earlier run of the same ticker and date: add (2), (3), ..."""
     candidate, n = path, 2
-    while candidate.exists():
+    while candidate.is_symlink() or candidate.exists():
         candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
         n += 1
     return candidate
+
+
+_DECISION_SECTION = "Portfolio Manager Decision"
+
+
+def status_line(decision: str | None, missing: list[str] | tuple[str, ...] = (),
+                problem: str | None = None, stopped: bool = False) -> str:
+    """Header status: the decision, and anything that makes the report less than whole.
+
+    "Complete" only when there is a decision, no section is missing and nothing
+    failed; otherwise the badge says what is wrong.
+    """
+    esc = html.escape
+    notes = []
+    if missing:
+        notes.append("missing sections: " + ", ".join(esc(m) for m in missing))
+    if problem and decision is not None:
+        notes.append(f"the run failed after the decision ({esc(problem)})")
+    tail = "; ".join(notes)
+
+    if decision is None:
+        if stopped:
+            text = "Stopped before the final decision (stopped by the user)"
+        elif problem:
+            text = f"Failed before the final decision: {esc(problem)}"
+        else:
+            text = "Incomplete — the run stopped before the final decision"
+        return f'<span class="status incomplete">{text}</span>'
+    if str(decision).split(" — ")[0] == UNKNOWN_RATING:  # also "Unknown — DO NOT TRADE"
+        text = "Decision unreadable — no rating could be read from the final decision"
+        if _DECISION_SECTION not in missing:
+            text += "; see the Portfolio Manager section"
+        return f'<span class="status incomplete">{text}{"; " + tail if tail else ""}</span>'
+    if stopped:
+        tail = "Stopped by the user. " + tail
+    if "DO NOT TRADE" in decision or "Manual review" in decision:
+        return f'<span class="status incomplete">{esc(decision)} {tail}</span>'
+    if tail:
+        return (f'<span class="status incomplete">Incomplete — decision: {esc(str(decision))}; '
+                f'{tail}</span>')
+    return f'<span class="status complete">Complete — decision: {esc(str(decision))}</span>'
 
 
 def save_report(
@@ -55,21 +100,27 @@ def save_report(
     sections: list[tuple[str, str]],
     decision: str | None,
     duration_s: float,
+    expected: list[str] | None = None,
+    problem: str | None = None,
+    stopped: bool = False,
 ) -> Path:
-    """Write sections (title, markdown) to a PDF (or HTML fallback) and return its path."""
+    """Write sections (title, markdown) to a PDF (or HTML fallback) and return its path.
+
+    ``expected`` lists the section titles this run should have produced; any
+    that are absent or empty are named in the header.
+    """
+    analysis_date(ticker, date)
     title = f"TradingAgents — {ticker} {date}"
-    complete = decision is not None
-    status = (
-        f'<span class="status complete">Complete — decision: {html.escape(str(decision))}</span>'
-        if complete
-        else '<span class="status incomplete">Incomplete — the run stopped before the final decision</span>'
-    )
+    present = {t for t, c in sections if (c or "").strip() and "[INCOMPLETE REPORT:" not in c.upper()}
+    missing = [t for t in (expected or []) if t not in present]
+    status = status_line(decision, missing=missing, problem=problem, stopped=stopped)
     minutes, seconds = divmod(int(duration_s), 60)
     body = "\n".join(
-        f"<section><h2>{html.escape(t)}</h2>\n{_md.render(c or '')}</section>" for t, c in sections
+        f"<section><h2>{html.escape(t)}</h2>\n{_md.render(redact(c or ''))}</section>" for t, c in sections
     )
     page = (
         f"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">"""
         f"<title>{html.escape(title)}</title><style>{_CSS}</style></head><body>\n"
         f"<h1>{html.escape(title)}</h1>\n"
         f"<p class=\"meta\">Generated {datetime.now():%Y-%m-%d %H:%M} · Duration {minutes}:{seconds:02d}</p>\n"

@@ -1,0 +1,807 @@
+{
+  "controls": {
+    "income_match": 18,
+    "unstable": 0,
+    "revenue_match": 14,
+    "cash_flow_match": 17,
+    "capex_match": 13,
+    "matched_7": 20,
+    "screen_7_direction_matches": 13,
+    "matched_30": 20,
+    "screen_30_direction_matches": 12,
+    "revenue_unavailable": 3,
+    "cash_flow_unavailable": 1
+  },
+  "companies": {
+    "MSFT": {
+      "cik": 789019,
+      "sha256": "8c1903c041f5c27e86ed15f37debb1f41882b7904bba129ef9edc76478b1e8ea",
+      "checks": {
+        "income": {
+          "end": "2026-06-30",
+          "filed": "2026-07-29",
+          "accession": "0001193125-26-323660",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2026-06-30",
+          "filed": "2026-07-29",
+          "accession": "0001193125-26-323660",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2026-06-30",
+          "filed": "2026-07-29",
+          "accession": "0001193125-26-323660",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2026-06-30",
+          "filed": "2026-07-29",
+          "accession": "0001193125-26-323660",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "MSFT": "f4c75ffc6b5b204c24f1f3c4f3ff0c9da7293df0ac8a09c659056dbc7c5cb367",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLK": "2529c065da05dd25ca369f59113c0d3dc8715c22ba7c7d9c7d19ef29977666b1"
+      }
+    },
+    "NVDA": {
+      "cik": 1045810,
+      "sha256": "7988499a02062e73c52c5e49154dcd9c69f82a1d0809af3b5432f087e701de66",
+      "checks": {
+        "income": {
+          "end": "2026-01-25",
+          "filed": "2026-02-25",
+          "accession": "0001045810-26-000021",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2026-01-25",
+          "filed": "2026-02-25",
+          "accession": "0001045810-26-000021",
+          "tag": "Revenues",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2026-01-25",
+          "filed": "2026-02-25",
+          "accession": "0001045810-26-000021",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2026-01-25",
+          "filed": "2026-02-25",
+          "accession": "0001045810-26-000021",
+          "tag": "PaymentsToAcquireProductiveAssets",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "NVDA": "101bdf31e2fcddb04d9a903d85c53b7677bbd87c4d902f7d71a871203b643f10",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLK": "2529c065da05dd25ca369f59113c0d3dc8715c22ba7c7d9c7d19ef29977666b1"
+      }
+    },
+    "AMD": {
+      "cik": 2488,
+      "sha256": "dcde3491321ccee802ee64ede0c7253ea4f7e4708709122b685ba2a1d7488be8",
+      "checks": {
+        "income": {
+          "end": "2025-12-27",
+          "filed": "2026-02-04",
+          "accession": "0000002488-26-000018",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-27",
+          "filed": "2026-02-04",
+          "accession": "0000002488-26-000018",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-27",
+          "filed": "2026-02-04",
+          "accession": "0000002488-26-000018",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2025-12-27",
+          "filed": "2026-02-04",
+          "accession": "0000002488-26-000018",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "AMD": "ab426ce99c6daa57f480094e5342ff0ae14398b87f45d794aa8b38313f629fba",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLK": "2529c065da05dd25ca369f59113c0d3dc8715c22ba7c7d9c7d19ef29977666b1"
+      }
+    },
+    "TSM": {
+      "cik": 1046179,
+      "sha256": "d3ebb91e3ad78c9482e238c4db36df60b295a3b49ca137774706f4f5e526044a",
+      "checks": {
+        "status": "unsupported taxonomy"
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "TSM": "9dcbdf28532372d6f7b607daaf76c14d72a2b427ae79b000bd1b0721c994f8f5",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLK": "2529c065da05dd25ca369f59113c0d3dc8715c22ba7c7d9c7d19ef29977666b1"
+      }
+    },
+    "PLTR": {
+      "cik": 1321655,
+      "sha256": "2065b0809667e777bd4d328054beef84f271da4ec2f29481765a63009f19f7f8",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-17",
+          "accession": "0001321655-26-000011",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-17",
+          "accession": "0001321655-26-000011",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-17",
+          "accession": "0001321655-26-000011",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2025-12-31",
+          "filed": "2026-02-17",
+          "accession": "0001321655-26-000011",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "PLTR": "537c18cf61342448902d6dbed83aadf325539e9d5522ac82ba9cfa37564fc295",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLK": "2529c065da05dd25ca369f59113c0d3dc8715c22ba7c7d9c7d19ef29977666b1"
+      }
+    },
+    "CRWD": {
+      "cik": 1535527,
+      "sha256": "548a35b1b41837c602b93c13d7d3b7ede62aef1ed15a943f543aa00aafd82ed8",
+      "checks": {
+        "income": {
+          "end": "2026-01-31",
+          "filed": "2026-03-05",
+          "accession": "0001535527-26-000010",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2026-01-31",
+          "filed": "2026-03-05",
+          "accession": "0001535527-26-000010",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2026-01-31",
+          "filed": "2026-03-05",
+          "accession": "0001535527-26-000010",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "CRWD": "c5166e71f1d0d3b6cbadb26649b8e7440687746eca7ce641c40926592ae679af",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLK": "2529c065da05dd25ca369f59113c0d3dc8715c22ba7c7d9c7d19ef29977666b1"
+      }
+    },
+    "ZS": {
+      "cik": 1713683,
+      "sha256": "48d48a36d610d10fcceb1dc09ad003a30d0d4dbe7e99ab78992c631a9570ac3f",
+      "checks": {
+        "income": {
+          "end": "2026-07-31",
+          "filed": "2026-09-03",
+          "accession": "0001713683-26-000157",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2026-07-31",
+          "filed": "2026-09-03",
+          "accession": "0001713683-26-000157",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2026-07-31",
+          "filed": "2026-09-03",
+          "accession": "0001713683-26-000157",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2026-07-31",
+          "filed": "2026-09-03",
+          "accession": "0001713683-26-000157",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "ZS": "9178bb1ffd930f0e5328854626cdf6bef4be6ecbbb2a81d234d1df757196269d",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLK": "2529c065da05dd25ca369f59113c0d3dc8715c22ba7c7d9c7d19ef29977666b1"
+      }
+    },
+    "CRWV": {
+      "cik": "0001769628",
+      "sha256": "02f2e4d850c0d4ca4cf30791d4abbde58dd3459e9eb38bbd7799baa1a840327e",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-03-02",
+          "accession": "0001769628-26-000104",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-03-02",
+          "accession": "0001769628-26-000104",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-03-02",
+          "accession": "0001769628-26-000104",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2025-12-31",
+          "filed": "2026-03-02",
+          "accession": "0001769628-26-000104",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "CRWV": "a7fb4553440a25d6c0732b6b251f90ffeb625ea0b87003b95b99488ee383f684",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLK": "2529c065da05dd25ca369f59113c0d3dc8715c22ba7c7d9c7d19ef29977666b1"
+      }
+    },
+    "GOOGL": {
+      "cik": 1652044,
+      "sha256": "e4b7685f57b8d6fc9be74c23dc891dfd81de5716d0551338914385fa11bf43a6",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-05",
+          "accession": "0001652044-26-000018",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-05",
+          "accession": "0001652044-26-000018",
+          "tag": "Revenues",
+          "status": "unavailable",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-05",
+          "accession": "0001652044-26-000018",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2025-12-31",
+          "filed": "2026-02-05",
+          "accession": "0001652044-26-000018",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "GOOGL": "47e1efd0cca2090c15a18aa54824a226bccede27efe0181a893d649c8e8732de",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLC": "d479fe41e77927d61c3842fd454baa70b021b85135d928cc1d6d4f43a0bafda9"
+      }
+    },
+    "MNTN": {
+      "cik": "0001891027",
+      "sha256": "c79f77889bac302aaf7cc159ad78cf9f8ce0f0aaf51fc2844b8d7508dbc60131",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-19",
+          "accession": "0001891027-26-000019",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-19",
+          "accession": "0001891027-26-000019",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "unavailable",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-19",
+          "accession": "0001891027-26-000019",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "unavailable",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "MNTN": "9a95d73464c1c3cd228c8a6c50bcbc53d70bd72591de5151df3dfc079e277b71",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLC": "d479fe41e77927d61c3842fd454baa70b021b85135d928cc1d6d4f43a0bafda9"
+      }
+    },
+    "AMZN": {
+      "cik": 1018724,
+      "sha256": "acddb7c0a6973a1fd08372de3b292298a34eae7f42a7eedc4bdebd3ac659c8fd",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-06",
+          "accession": "0001018724-26-000004",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-06",
+          "accession": "0001018724-26-000004",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-06",
+          "accession": "0001018724-26-000004",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2025-12-31",
+          "filed": "2026-02-06",
+          "accession": "0001018724-26-000004",
+          "tag": "PaymentsToAcquireProductiveAssets",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "above",
+      "price_digest": {
+        "AMZN": "a2ef969b5ac8c6212fcf153f9ed9c82a02574c6fe3831bbd67c6f627b327b2d3",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLY": "b3f2ee43ef741047251a603374abf740890a843fdaf44ba55959fc6016a2a2fd"
+      }
+    },
+    "JPM": {
+      "cik": 19617,
+      "sha256": "416713c7ebc6bb545bb5f357f1b843ec760620a7ef21f1ef69903cc0fa832843",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-13",
+          "accession": "0001628280-26-008131",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-13",
+          "accession": "0001628280-26-008131",
+          "tag": "Revenues",
+          "status": "unavailable",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-13",
+          "accession": "0001628280-26-008131",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "JPM": "a5fb0087f5ffd6438cceda1610d8af7e4d260e4867e0429972a0f4de7040a71f",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLF": "e38f2f52004c724d327966d792e3005ff1f82d39b2172f0f7d75adf80232c497"
+      }
+    },
+    "BAC": {
+      "cik": 70858,
+      "sha256": "26c73bf91bb110a19bf589d40fc2c2c68d1c13996e94ff49a41efb87ea9b75de",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-25",
+          "accession": "0000070858-26-000157",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-25",
+          "accession": "0000070858-26-000157",
+          "tag": "Revenues",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-25",
+          "accession": "0000070858-26-000157",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "BAC": "4a22f32d9777941ac72df11881cef0913b074663ecfc63b5a7687dac216e211c",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLF": "e38f2f52004c724d327966d792e3005ff1f82d39b2172f0f7d75adf80232c497"
+      }
+    },
+    "WFC": {
+      "cik": 72971,
+      "sha256": "616f4d7d17e3aca21e9ddf2ebbc4e9d3f11f05655b7dffea7b33931d980c8c30",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-24",
+          "accession": "0000072971-26-000133",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-24",
+          "accession": "0000072971-26-000133",
+          "tag": "RevenuesNetOfInterestExpense",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-24",
+          "accession": "0000072971-26-000133",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "above",
+      "price_digest": {
+        "WFC": "67d639bcbc4b9d2bf7b19fa2b1446e3fe38490ee9a7a1f87170722b566c6f742",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLF": "e38f2f52004c724d327966d792e3005ff1f82d39b2172f0f7d75adf80232c497"
+      }
+    },
+    "O": {
+      "cik": 726728,
+      "sha256": "7fc49d6a70776de918b12b7ddcf465c865bc4e82e1930e517d9b850e35b745f2",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-25",
+          "accession": "0000726728-26-000011",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-25",
+          "accession": "0000726728-26-000011",
+          "tag": "Revenues",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-25",
+          "accession": "0000726728-26-000011",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2025-12-31",
+          "filed": "2026-02-25",
+          "accession": "0000726728-26-000011",
+          "tag": "PaymentsForCapitalImprovements",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "above",
+      "price_digest": {
+        "O": "61f69bf85eccce912ca3af7dd5c888fbedcab7ebca500070126e0fbd3bef825b",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLRE": "b21887a0cb4a4cd610887813625d1e9935a20a05d71e18eb890cf6ea9bc18408"
+      }
+    },
+    "PLD": {
+      "cik": 1045609,
+      "sha256": "bf02fc24ba58c247ecabb4cd90539833f2823d85d3c925b9aa587081881cc00d",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-13",
+          "accession": "0001193125-26-051453",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-13",
+          "accession": "0001193125-26-051453",
+          "tag": "Revenues",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-13",
+          "accession": "0001193125-26-051453",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "PLD": "c35aedbe3ca43ed51afff6e8ca72bb0e42b0f4627b2b81f9630af6b02389f6e4",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLRE": "b21887a0cb4a4cd610887813625d1e9935a20a05d71e18eb890cf6ea9bc18408"
+      }
+    },
+    "XOM": {
+      "cik": "2115436",
+      "sha256": "a645889498c0edf616388372a882fc895a0ed1e6f0e5e3892b99388302552d21",
+      "checks": {
+        "status": "no comparable annual filing"
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "XOM": "6559c3e81d16b000894e25971ad5e4b64a5958579bf09b0dc3ab1926cca040de",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLE": "8fecb0d224b108a47380c078c5a35b28c5060f2efcdfdfeb93e1ba7097fb74c9"
+      }
+    },
+    "CVX": {
+      "cik": 93410,
+      "sha256": "43eaec6a9fa044700a81b6c2283acf92d0e29e710c1c33150429ef5e68e70336",
+      "checks": {
+        "income": {
+          "end": "2025-12-31",
+          "filed": "2026-02-24",
+          "accession": "0000093410-26-000078",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2025-12-31",
+          "filed": "2026-02-24",
+          "accession": "0000093410-26-000078",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2025-12-31",
+          "filed": "2026-02-24",
+          "accession": "0000093410-26-000078",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2025-12-31",
+          "filed": "2026-02-24",
+          "accession": "0000093410-26-000078",
+          "tag": "PaymentsToAcquireProductiveAssets",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "below_or_equal",
+      "price_digest": {
+        "CVX": "63528a1a8217df43ac812700cd457dbe68cab311cd974382ff8015057871598d",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLE": "8fecb0d224b108a47380c078c5a35b28c5060f2efcdfdfeb93e1ba7097fb74c9"
+      }
+    },
+    "WMT": {
+      "cik": 104169,
+      "sha256": "05aff527f9a1343daa31292b3747885b9dc4dade59223c65e2e142698f9fe93b",
+      "checks": {
+        "income": {
+          "end": "2026-01-31",
+          "filed": "2026-03-13",
+          "accession": "0000104169-26-000055",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2026-01-31",
+          "filed": "2026-03-13",
+          "accession": "0000104169-26-000055",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2026-01-31",
+          "filed": "2026-03-13",
+          "accession": "0000104169-26-000055",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2026-01-31",
+          "filed": "2026-03-13",
+          "accession": "0000104169-26-000055",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "above",
+      "price_digest": {
+        "WMT": "5283bb6d999b43ee6459f80a63afb8f8ca5c6a01c0073e1215e5bbe1d2e71b31",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLP": "b76e16eef0a278d2de1382bd34bb0fb3013b3c77e1d99b514392bc3f1ca41c54"
+      }
+    },
+    "COST": {
+      "cik": 909832,
+      "sha256": "801dde1979d517ced9180c176c77af9a498ff80ef9706c2b9ba73d928b6c6654",
+      "checks": {
+        "income": {
+          "end": "2026-08-30",
+          "filed": "2026-10-07",
+          "accession": "0000909832-26-000093",
+          "tag": "NetIncomeLoss",
+          "status": "match",
+          "repeatable": true
+        },
+        "revenue": {
+          "end": "2026-08-30",
+          "filed": "2026-10-07",
+          "accession": "0000909832-26-000093",
+          "tag": "RevenueFromContractWithCustomerExcludingAssessedTax",
+          "status": "match",
+          "repeatable": true
+        },
+        "cash_flow": {
+          "end": "2026-08-30",
+          "filed": "2026-10-07",
+          "accession": "0000909832-26-000093",
+          "tag": "NetCashProvidedByUsedInOperatingActivities",
+          "status": "match",
+          "repeatable": true
+        },
+        "capex": {
+          "end": "2026-08-30",
+          "filed": "2026-10-07",
+          "accession": "0000909832-26-000093",
+          "tag": "PaymentsToAcquirePropertyPlantAndEquipment",
+          "status": "match",
+          "repeatable": true
+        }
+      },
+      "sessions": 50,
+      "screen": "above",
+      "price_digest": {
+        "COST": "8274e389abac23332d9bbdd9876098cdf19f65b630e28e17ae0eea3059a92b54",
+        "SPY": "43e31a66a3eccd12205eb1313fb51a5a75ac390635fc24324c355c85d2906e9b",
+        "XLP": "b76e16eef0a278d2de1382bd34bb0fb3013b3c77e1d99b514392bc3f1ca41c54"
+      }
+    }
+  }
+}

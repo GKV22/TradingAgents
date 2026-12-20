@@ -26,8 +26,14 @@ class TestNormalizeSymbol(unittest.TestCase):
         self.assertEqual(normalize_symbol("XAUUSD"), "GC=F")
         self.assertEqual(normalize_symbol("XAUUSD+"), "GC=F")   # broker CFD suffix
         self.assertEqual(normalize_symbol("xauusd+"), "GC=F")
-        self.assertEqual(normalize_symbol("GOLD"), "GC=F")
+        self.assertEqual(normalize_symbol("XAU"), "GC=F")
         self.assertEqual(normalize_symbol("XAGUSD"), "SI=F")
+
+    def test_listed_stock_tickers_are_not_turned_into_futures(self):
+        # WTI is W&T Offshore and GOLD was Barrick's ticker: a stock analysis
+        # must not silently become crude-oil or gold futures.
+        for ticker in ("WTI", "GOLD", "SILVER"):
+            self.assertEqual(normalize_symbol(ticker), ticker)
 
     def test_energy_and_index_aliases(self):
         self.assertEqual(normalize_symbol("USOIL"), "CL=F")

@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -22,10 +25,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check types and build the frontend
+        working-directory: web/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
       - name: Install (with dev extras)
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,ibd]"
       - name: Run test suite
         run: pytest -q
 
@@ -37,13 +49,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Fresh install (no dev extras) and import
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check types and build the frontend
+        working-directory: web/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+      - name: Test the wheel outside the source checkout
         run: |
           python -m pip install --upgrade pip
-          pip install .
-          # Catches undeclared runtime deps (e.g. #994 python-dotenv): a bare
-          # install must import the package and the CLI module.
-          python -c "import tradingagents, cli.main; print('clean-install import OK')"
+          python -m pip wheel . --no-deps -w "$RUNNER_TEMP/wheels"
+          cd "$RUNNER_TEMP"
+          wheel=$(find wheels -name 'tradingagents-*.whl' -print -quit)
+          python -m pip install "$wheel"
+          python -I -c "import tradingagents, cli.main"
+          python -m pip install "${wheel}[web]"
+          python -I - <<'PY'
+          from fastapi.testclient import TestClient
+          from web.server import app, _DIST
+
+          assert (_DIST / "index.html").is_file()
+          assert any((_DIST / "assets").glob("*.js"))
+          with TestClient(app, base_url="http://127.0.0.1:7860") as client:
+              assert client.get("/").status_code == 200
+              assert client.get("/api/settings").status_code == 200
+          PY
 
   lint:
     name: ruff (strict, full repo)
@@ -59,3 +92,28 @@ jobs:
         # The repo is fully clean under the strict select, so we lint everything
         # (results/ and worklog/ are excluded via pyproject extend-exclude).
         run: ruff check .
+
+  postgres-pilot:
+    name: PostgreSQL research ledger
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: research_test
+          POSTGRES_PASSWORD: ephemeral_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d research_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev,postgres]"
+      - name: Run ledger tests in isolated PostgreSQL schemas
+        env:
+          TRADINGAGENTS_TEST_POSTGRES: postgresql://postgres:ephemeral_ci@127.0.0.1:5432/research_test
+        run: python -m pytest tests/test_phase4_outcomes.py -q

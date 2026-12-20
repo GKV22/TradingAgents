@@ -3,7 +3,7 @@ import os
 import sys
 import time
 from collections import deque
-from functools import wraps
+from contextlib import ExitStack
 from pathlib import Path
 
 import typer
@@ -49,7 +49,12 @@ from tradingagents.graph.analyst_execution import (
     sync_analyst_tracker_from_chunk,
 )
 from tradingagents.graph.trading_graph import TradingAgentsGraph
+from tradingagents.privacy import redact
 from tradingagents.reporting import write_report_tree
+from tradingagents.tls import use_system_trust_store
+
+# Trust the OS certificate store (antivirus HTTPS scanning, e.g. Norton).
+use_system_trust_store()
 
 console = Console()
 
@@ -632,8 +637,8 @@ def get_user_selections():
             selected_llm_provider, env_url=DEFAULT_CONFIG["backend_url"]
         )
         console.print(f"[green]✓ LLM provider from environment:[/green] {selected_llm_provider}")
-        console.print(f"[green]✓ Backend URL:[/green] {backend_url}")
-        # Still confirm/persist the API key so the run doesn't fail later.
+        console.print(f"[green]✓ Backend URL:[/green] {redact(backend_url)}")
+        # Confirm credentials for this session only.
         ensure_api_key(selected_llm_provider)
     else:
         console.print(
@@ -669,9 +674,7 @@ def get_user_selections():
         if selected_llm_provider == "ollama":
             confirm_ollama_endpoint(backend_url)
 
-        # Confirm the provider's API key is present; prompt the user to paste
-        # one and persist it to .env if it's missing, so the analysis run
-        # doesn't fail later at the first API call.
+        # Prompt for a session-only key when missing.
         ensure_api_key(selected_llm_provider)
 
     # Step 7: Thinking agents (skipped when either model is set via environment)
@@ -1030,58 +1033,13 @@ def run_analysis(checkpoint: bool | None = None):
     # Track start time for elapsed display
     start_time = time.time()
 
-    # Create result directory
-    results_dir = Path(config["results_dir"]) / selections["ticker"] / selections["analysis_date"]
-    results_dir.mkdir(parents=True, exist_ok=True)
-    report_dir = results_dir / "reports"
-    report_dir.mkdir(parents=True, exist_ok=True)
-    log_file = results_dir / "message_tool.log"
-    log_file.touch(exist_ok=True)
-
-    def save_message_decorator(obj, func_name):
-        func = getattr(obj, func_name)
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            func(*args, **kwargs)
-            timestamp, message_type, content = obj.messages[-1]
-            content = content.replace("\n", " ")  # Replace newlines with spaces
-            with open(log_file, "a", encoding="utf-8") as f:
-                f.write(f"{timestamp} [{message_type}] {content}\n")
-        return wrapper
-
-    def save_tool_call_decorator(obj, func_name):
-        func = getattr(obj, func_name)
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            func(*args, **kwargs)
-            timestamp, tool_name, args = obj.tool_calls[-1]
-            args_str = ", ".join(f"{k}={v}" for k, v in args.items())
-            with open(log_file, "a", encoding="utf-8") as f:
-                f.write(f"{timestamp} [Tool Call] {tool_name}({args_str})\n")
-        return wrapper
-
-    def save_report_section_decorator(obj, func_name):
-        func = getattr(obj, func_name)
-        @wraps(func)
-        def wrapper(section_name, content):
-            func(section_name, content)
-            if section_name in obj.report_sections and obj.report_sections[section_name] is not None:
-                content = obj.report_sections[section_name]
-                if content:
-                    file_name = f"{section_name}.md"
-                    text = "\n".join(str(item) for item in content) if isinstance(content, list) else content
-                    with open(report_dir / file_name, "w", encoding="utf-8") as f:
-                        f.write(text)
-        return wrapper
-
-    message_buffer.add_message = save_message_decorator(message_buffer, "add_message")
-    message_buffer.add_tool_call = save_tool_call_decorator(message_buffer, "add_tool_call")
-    message_buffer.update_report_section = save_report_section_decorator(message_buffer, "update_report_section")
+    # Never persist raw prompts, tool arguments or intermediate model output.
+    # Users can explicitly save a redacted report after reviewing the result.
 
     # Now start the display layout
     layout = create_layout()
 
-    with Live(layout, refresh_per_second=4):
+    with ExitStack() as cleanup, Live(layout, refresh_per_second=4):
         # Initial display
         update_display(layout, stats_handler=stats_handler, start_time=start_time)
 
@@ -1111,25 +1069,34 @@ def run_analysis(checkpoint: bool | None = None):
         update_display(layout, spinner_text, stats_handler=stats_handler, start_time=start_time)
 
         # Initialize state and get graph args with callbacks.
-        # Resolve the instrument identity once here so all agents anchor to
-        # the real company (#814); the CLI builds state directly rather than
-        # going through propagate(), so this must happen on the CLI path too.
-        instrument_context = graph.resolve_instrument_context(
-            selections["ticker"], selections["asset_type"]
-        )
-        init_agent_state = graph.propagator.create_initial_state(
+        # The CLI streams the graph itself rather than going through
+        # propagate(), so start the run the same way: score earlier decisions,
+        # then the shared state (identity #814, memory-log context,
+        # sector-scoped rules, fact sheet).
+        init_agent_state = graph.prepare_run(
             selections["ticker"],
             selections["analysis_date"],
-            asset_type=selections["asset_type"],
-            instrument_context=instrument_context,
+            selections["asset_type"],
         )
         # Pass callbacks to graph config for tool execution tracking
         # (LLM tracking is handled separately via LLM constructor)
         args = graph.propagator.get_graph_args(callbacks=[stats_handler])
 
         # Stream the analysis
-        trace = []
-        for chunk in graph.graph.stream(init_agent_state, **args):
+        final_state = dict(init_agent_state)
+        cleanup.callback(graph.finish_stream)
+        init_agent_state, args = graph.prepare_stream(init_agent_state, args)
+
+        def stream():
+            try:
+                yield from graph.graph.stream(init_agent_state, **args)
+            except Exception as exc:
+                if not final_state.get("final_trade_decision"):
+                    raise
+                final_state["run_error"] = f"Analysis interrupted ({type(exc).__name__})."
+
+        for chunk in stream():
+            final_state.update(chunk)
             # Process all messages in chunk, deduplicating by message ID
             for message in chunk.get("messages", []):
                 msg_id = getattr(message, "id", None)
@@ -1140,7 +1107,7 @@ def run_analysis(checkpoint: bool | None = None):
 
                 msg_type, content = classify_message_type(message)
                 if content and content.strip():
-                    message_buffer.add_message(msg_type, content)
+                    message_buffer.add_message(msg_type, redact(content))
 
                 if hasattr(message, "tool_calls") and message.tool_calls:
                     for tool_call in message.tool_calls:
@@ -1229,21 +1196,15 @@ def run_analysis(checkpoint: bool | None = None):
             # Update the display
             update_display(layout, stats_handler=stats_handler, start_time=start_time)
 
-            trace.append(chunk)
-
-        # Streamed chunks are per-node deltas, not full state. Merge them
-        # so every report field populated across the run is present.
-        final_state = {}
-        for chunk in trace:
-            final_state.update(chunk)
-
-        # Update all agent statuses to completed
-        for agent in message_buffer.agent_status:
-            message_buffer.update_agent_status(agent, "completed")
-
-        message_buffer.add_message(
-            "System", f"Completed analysis for {selections['analysis_date']}"
-        )
+        try:
+            graph.record_run(selections["ticker"], selections["analysis_date"], final_state)
+            record = final_state.get("run_record") or {}
+        except Exception as exc:
+            record = final_state["run_record"] = {
+                "eligibility": "review", "rating": "Unknown",
+                "error": f"Run not recorded ({type(exc).__name__}).",
+            }
+        message_buffer.add_message("System", record.get("eligibility", "review"))
         message_buffer.add_message("System", analyst_wall_time_tracker.format_summary())
 
         # Update final report sections
@@ -1254,7 +1215,13 @@ def run_analysis(checkpoint: bool | None = None):
         update_display(layout, stats_handler=stats_handler, start_time=start_time)
 
     # Post-analysis prompts (outside Live context for clean interaction)
-    console.print("\n[bold cyan]Analysis Complete![/bold cyan]\n")
+    from tradingagents.reporting import committee_summary
+
+    console.print(Text(committee_summary(final_state)))
+    try:
+        graph.refresh_outcomes()
+    except Exception as exc:
+        console.print(Text(f"Earlier outcomes unavailable ({type(exc).__name__}).", style="yellow"))
     console.print(f"[dim]{analyst_wall_time_tracker.format_summary()}[/dim]")
 
     # Prompt to save report
@@ -1272,7 +1239,7 @@ def run_analysis(checkpoint: bool | None = None):
             console.print(f"\n[green]✓ Report saved to:[/green] {save_path.resolve()}")
             console.print(f"  [dim]Complete report:[/dim] {report_file.name}")
         except Exception as e:
-            console.print(f"[red]Error saving report: {e}[/red]")
+            console.print(Text(f"Error saving report ({type(e).__name__}).", style="red"))
 
     # Prompt to display full report
     display_choice = typer.prompt("\nDisplay full report on screen?", default="Y").strip().upper()

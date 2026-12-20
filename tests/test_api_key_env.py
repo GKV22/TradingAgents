@@ -96,8 +96,8 @@ def test_ensure_api_key_unknown_provider_no_prompt(monkeypatch, cli_utils):
     mock_q.password.assert_not_called()
 
 
-def test_ensure_api_key_prompts_and_writes_to_env(monkeypatch, tmp_path, cli_utils):
-    """When key is missing, user-pasted value must be written to .env AND os.environ."""
+def test_ensure_api_key_prompts_for_session_only(monkeypatch, tmp_path, cli_utils):
+    """Pasted keys stay in the current process."""
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
 
@@ -108,9 +108,7 @@ def test_ensure_api_key_prompts_and_writes_to_env(monkeypatch, tmp_path, cli_uti
     assert result == "sk-deepseek-test"
     assert os.environ["DEEPSEEK_API_KEY"] == "sk-deepseek-test"
     env_file = tmp_path / ".env"
-    assert env_file.exists()
-    assert "DEEPSEEK_API_KEY" in env_file.read_text()
-    assert "sk-deepseek-test" in env_file.read_text()
+    assert not env_file.exists()
 
 
 def test_ensure_api_key_user_cancels_returns_none(monkeypatch, tmp_path, cli_utils):
@@ -131,8 +129,8 @@ def test_ensure_api_key_user_cancels_returns_none(monkeypatch, tmp_path, cli_uti
         assert "XAI_API_KEY" not in env_file.read_text()
 
 
-def test_ensure_api_key_updates_existing_env_file(monkeypatch, tmp_path, cli_utils):
-    """An existing .env with other keys must be preserved on writeback."""
+def test_ensure_api_key_preserves_existing_env_file(monkeypatch, tmp_path, cli_utils):
+    """Prompting should never rewrite an existing credential file."""
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
     env_file = tmp_path / ".env"
@@ -145,4 +143,5 @@ def test_ensure_api_key_updates_existing_env_file(monkeypatch, tmp_path, cli_uti
     content = env_file.read_text()
     assert "OPENAI_API_KEY" in content and "sk-existing" in content
     assert "OTHER=value" in content
-    assert "OPENROUTER_API_KEY" in content and "sk-openrouter-new" in content
+    assert "OPENROUTER_API_KEY" not in content and "sk-openrouter-new" not in content
+    assert os.getenv("OPENROUTER_API_KEY") == "sk-openrouter-new"
