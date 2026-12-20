@@ -10,8 +10,10 @@ from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
+import anthropic
 import httpx2 as httpx
 from langgraph.prebuilt import ToolNode
+from pydantic import PrivateAttr
 
 from scripts.replay_twenty import DAY, SECTORS
 from tradingagents.agents.analysts import sentiment_analyst
@@ -35,6 +37,23 @@ RULES = (
 
 
 class PilotModel(NormalizedChatAnthropic):
+    # Older LangChain versions forward unknown http_client kwargs to messages.create.
+    # Give the SDK sole ownership of the budgeted transport on every Python version.
+    _pilot_client: anthropic.Client = PrivateAttr()
+
+    def __init__(self, *, http_client, api_key, **kwargs):
+        if not isinstance(http_client, httpx.Client):
+            raise TypeError("A synchronous pilot HTTP client is required")
+        super().__init__(api_key=api_key, **kwargs)
+        self._pilot_client = anthropic.Client(
+            api_key=api_key, base_url="https://api.anthropic.com",
+            http_client=http_client, max_retries=0,
+        )
+
+    @property
+    def _client(self):
+        return self._pilot_client
+
     def with_structured_output(self, schema, **kwargs):
         kwargs["method"] = "json_schema"
         return super().with_structured_output(schema, **kwargs)
@@ -127,7 +146,7 @@ def evaluate(model, packet, mode):
     )
     initial.update(
         selected_analysts=list(ROLES),
-        run_id=os.urandom(16).hex,
+        run_id=os.urandom(16).hex(),
         facts={
             "ticker": ticker,
             "as_of": DAY.isoformat(),

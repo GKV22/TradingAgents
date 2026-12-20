@@ -116,5 +116,6 @@ def test_two_modes_use_offline_packet(tmp_path):
         )
         for mode in ("single", "graph"):
             record = evaluate(model, {"ticker": "TEST", "day": "2026-11-16"}, mode)
+            json.dumps(record, allow_nan=False)
             assert record["eligibility"] == "blocked"
             assert record["rating"] == "Hold"
