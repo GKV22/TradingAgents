@@ -5,9 +5,9 @@ import './Settings.css'
 
 const EFFORT_OPTS = ['none', 'low', 'medium', 'high']
 const DEPTH_OPTS = [
-  { value: 1, label: '1 exchange — fast, low cost' },
-  { value: 2, label: '2 exchanges — mid effort, mid cost' },
-  { value: 3, label: '3 exchanges — thorough, higher cost' },
+  { value: 1, label: 'Quick: 2 debate exchanges, 1 risk round' },
+  { value: 2, label: 'Standard: 2 debate exchanges, 2 risk rounds' },
+  { value: 3, label: 'Thorough: 3 of each' },
 ]
 const LANG_OPTS = ['en', 'zh', 'ja', 'ko', 'de', 'fr', 'es']
 const CUSTOM = '__custom__'

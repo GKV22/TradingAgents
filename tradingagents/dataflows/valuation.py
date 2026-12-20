@@ -1,8 +1,11 @@
 """Company valuation methods and scenario math. Monetary aggregates use whole currency units."""
 from __future__ import annotations
 
+import logging
 import math
 from decimal import Decimal
+
+logger = logging.getLogger(__name__)
 
 PROFILES = {
     "profitable_growth": ("forward_pe", "discounted cash flow"),
@@ -32,6 +35,10 @@ def number(value, name, *, positive=False):
     return Decimal(str(value))
 
 
+NOT_CLEARED = "Valuation method not cleared for trading: "
+FEE_INDUSTRIES = ("insurance brokers", "asset management", "real estate services")
+
+
 def select(facts):
     """Rank business models before the manager supplies scenario assumptions."""
     metrics = facts.get("metrics") or {}
@@ -39,6 +46,10 @@ def select(facts):
     industry = str(facts.get("industry") or "").lower()
     sic = str(facts.get("sic") or "")[:3]
     profile = facts.get("business_profile")
+    if not isinstance(profile, str):
+        # PR #14 auto-detected only for a falsy profile; any other non-text value got no method.
+        profile = "unsupported" if profile else None
+    rating_only = None  # a method PR #14 would not have chosen may rate but never clear a trade
 
     def positive(key):
         val = metrics.get(key)
@@ -51,7 +62,8 @@ def select(facts):
     elif not profile:
         if any(x in industry for x in ("steel", "oil & gas", "mining", "aluminum")):
             profile = "cyclical"
-        elif sector in ("financial services", "financials", "real estate"):
+        elif (sector in ("financial services", "financials", "real estate")
+              and industry not in FEE_INDUSTRIES):
             return {}
         elif "industrial" in sector and positive("ebitda"):
             profile = "industrial"
@@ -60,13 +72,24 @@ def select(facts):
         elif (positive("revenue") and type(metrics.get("earnings")) in (int, float)
               and metrics["earnings"] < 0):
             profile = "unprofitable_growth"
+        elif (metrics.get("eps") is None and positive("forward_eps")
+              and not (type(metrics.get("earnings")) in (int, float) and metrics["earnings"] < 0)
+              and (industry in FEE_INDUSTRIES or not positive("dividend_per_share"))):
+            profile = "profitable_growth"
+            rating_only = NOT_CLEARED + "trailing EPS unverified"
         elif positive("dividend_per_share"):
             profile = "dividend"
+        if (profile in PROFILES and profile != "cyclical" and industry in FEE_INDUSTRIES
+                and sector in ("financial services", "financials", "real estate")):
+            rating_only = NOT_CLEARED + "fee business"
     if not isinstance(profile, str) or profile not in PROFILES:
         return {}
     method, cross_check = PROFILES[profile]
-    return {"profile": profile, "method": method, "bases": list(BASES[method]),
-                "cross_check": cross_check, "sector": sector, "industry": industry}
+    frame = {"profile": profile, "method": method, "bases": list(BASES[method]),
+             "cross_check": cross_check, "sector": sector, "industry": industry}
+    if rating_only:
+        frame["rating_only"] = rating_only
+    return frame
 
 
 def target(method, basis, case, facts):
@@ -122,6 +145,114 @@ def calculate(model, facts):
         raise ValueError("Non-finite scenario result")
     return {"reward_risk": None, **{k: float(v) for k, v in outputs.items()},
             "targets": {k: float(v) for k, v in targets.items()}}
+
+
+METRIC_SOURCE = {"forward_eps": "metrics", "ebitda": "metrics", "revenue": "metrics",
+                 "normalized_eps": "metrics", "affo_per_share": "metrics",
+                 "tangible_book_per_share": "facts"}
+SPLIT_REASON = "post-period share split requires restatement"
+
+
+def base_metric(facts, basis):
+    """The exact dated figure a base case must match, unrounded; None for any other basis."""
+    where = METRIC_SOURCE.get(basis)
+    if where is None or not isinstance(facts, dict):
+        return None
+    source = facts.get("metrics") if where == "metrics" else facts
+    val = source.get(basis) if isinstance(source, dict) else None
+    return val if type(val) in (int, float) and math.isfinite(val) else None
+
+
+def _assume_unreported(facts, basis):
+    """Copy of facts with unreported claims filled in in the stock's favour, plus what was assumed.
+
+    None of these figures is proven, so each one blocks trading. Most of them raise the upside."""
+    facts, assumed = dict(facts), []
+    if basis in ("ebitda", "revenue"):
+        cash = facts.get("cash")
+        if facts.get("excess_cash") is None and type(cash) in (int, float) and math.isfinite(cash):
+            facts["excess_cash"] = cash + (facts.get("investments") or 0)
+            assumed.append("excess cash (all cash and short-term investments)")
+            if facts.get("investments") is None:
+                assumed.append("short-term investments")
+        for key, label in (("preferred", "preferred stock"), ("minority", "minority interests")):
+            if facts.get(key) is None:
+                facts[key] = 0
+                assumed.append(label)
+    if basis in ("common_earnings", "ebitda", "revenue") and facts.get("diluted_shares") is None:
+        sources = facts.get("sources")
+        yahoo = sources.get("Yahoo Finance") if isinstance(sources, dict) else None
+        count = yahoo.get("diluted_shares") if isinstance(yahoo, dict) else None
+        if type(count) in (int, float) and math.isfinite(count) and count > 0:
+            facts["diluted_shares"] = count
+            assumed.append("diluted share count (Yahoo's figure, not reconciled)")
+        elif facts.get("shares") is not None:
+            facts["diluted_shares"] = facts["shares"]
+            assumed.append("diluted share count (ordinary shares used)")
+    return facts, assumed
+
+
+_PEER_KEYS = {"forward_pe": ("forward_pe", None), "ev_ebitda": ("ev_ebitda", None),
+              "price_tangible_book": ("price_book", "book_per_share")}
+
+
+def peer_position(method, multiple, facts, base_target):
+    """Where the manager's base multiple sits against similar companies. A position only."""
+    try:
+        if method not in _PEER_KEYS:
+            return None
+        key, _ = _PEER_KEYS[method]
+        if method == "price_tangible_book":
+            # Yahoo has no tangible book for peers, so both sides use plain price to book.
+            multiple = float(base_target) / float(facts["book_per_share"])
+        spread = facts["peers"][key]
+        low, high, n = float(spread["low"]), float(spread["high"]), spread["n"]
+        multiple = float(multiple)
+        if not all(math.isfinite(x) for x in (multiple, low, high)) or multiple <= 0:
+            return None
+        position = "above" if multiple > high else "below" if multiple < low else "inside"
+        return {"position": position, "multiple": multiple, "low": low, "high": high, "n": n}
+    except Exception:  # noqa: BLE001 - peers never make a valuation unavailable
+        return None
+
+
+def value(model, facts, asset_type="stock"):
+    """Scenario upside from the manager's model. Never raises and never checks proof."""
+    try:
+        if not isinstance(facts, dict):
+            raise ValueError("No supported company valuation method")
+        frame = select(facts)
+        if not frame or asset_type != "stock":
+            raise ValueError("No supported company valuation method")
+        if not isinstance(model, dict) or not model:
+            raise ValueError("Structured scenarios unavailable")
+        if model.get("method") != frame["method"]:
+            raise ValueError("Selected method overridden without independent review")
+        currency = facts.get("currency")
+        if (not isinstance(currency, str) or len(currency) != 3 or not currency.isalpha()
+                or currency != model.get("currency")):
+            raise ValueError("Missing or inconsistent quote currency")
+        if model.get("horizon_months") != 12:
+            raise ValueError("Pilot requires a 12-month forecast")
+        basis = model.get("basis")
+        if basis != "forward_eps" and SPLIT_REASON in (facts.get("reasons") or []):
+            raise ValueError("A share split after the reporting period leaves the balance sheet "
+                             "and share count on the old share basis")
+        adjusted, assumed = _assume_unreported(facts, basis)
+        out = calculate(model, adjusted)
+        near = abs(out["targets"]["base"] - float(facts["price"])) <= 0.03 * float(facts["price"])
+        peer = peer_position(frame["method"], model["base"].get("multiple"), facts, out["targets"]["base"])
+        return {"available": True, "method": frame["method"], "basis": basis, **out,
+                "near_price": near, "assumed": assumed, "peer": peer}
+    except Exception as exc:  # the decision must survive any malformed model output
+        if isinstance(exc, ValueError):
+            reason = str(exc)
+        elif isinstance(exc, (ArithmeticError, TypeError, KeyError, AttributeError)):
+            reason = "Incomplete valuation inputs"
+        else:
+            logger.exception("Valuation failed")
+            reason = f"Valuation failed ({type(exc).__name__})"
+        return {"available": False, "unchecked_reason": reason}
 
 
 def independent_value(profile, inputs, facts):

@@ -67,3 +67,16 @@ def test_checkpoint_flag_overrides_env(flag):
     with mock.patch.object(m, "DEFAULT_CONFIG", patched):
         cfg = m._build_run_config(SELECTIONS, checkpoint=flag)
     assert cfg["checkpoint_enabled"] is flag
+
+
+@pytest.mark.parametrize("depth,env,debate", [(1, None, 2), (3, None, 3), (1, "1", 1)])
+def test_debate_has_at_least_two_exchanges(monkeypatch, depth, env, debate):
+    monkeypatch.delenv("TRADINGAGENTS_MAX_DEBATE_ROUNDS", raising=False)
+    base = dict(m.DEFAULT_CONFIG, max_debate_rounds=2)
+    if env:
+        monkeypatch.setenv("TRADINGAGENTS_MAX_DEBATE_ROUNDS", env)
+        base["max_debate_rounds"] = int(env)
+    with mock.patch.object(m, "DEFAULT_CONFIG", base):
+        cfg = m._build_run_config({**SELECTIONS, "research_depth": depth}, checkpoint=None)
+    assert cfg["max_debate_rounds"] == debate
+    assert cfg["max_risk_discuss_rounds"] == depth

@@ -108,3 +108,12 @@ def test_network_error_does_not_leak_key(key, monkeypatch):
 def test_rejects_unsafe_ticker(key):
     with pytest.raises(ValueError):
         fh.get_news_finnhub("../etc", "2026-10-16", "2026-10-23")
+
+
+@pytest.mark.parametrize("ticker", ["BRK.B", "BRK-B"])
+def test_class_shares_are_requested_with_finnhubs_dot(key, monkeypatch, ticker):
+    # Finnhub lists BRK.B; Yahoo, and so normalize_symbol, uses BRK-B.
+    seen = {}
+    _patch(monkeypatch, _Resp(payload=[{"datetime": _ts(2026, 10, 22), "headline": "H"}]), seen)
+    fh.get_news_finnhub(ticker, "2026-10-16", "2026-10-23")
+    assert seen["params"]["symbol"] == "BRK.B"

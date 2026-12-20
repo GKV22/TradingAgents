@@ -20,6 +20,13 @@ RATINGS_5_TIER: tuple[str, ...] = (
 
 _RATING_SET = {r.lower() for r in RATINGS_5_TIER}
 
+# PR #14's Portfolio Manager definitions, shared so every agent reads the same scale.
+RATING_DEFINITIONS = """- **Buy**: Buy now, with strong conviction
+- **Overweight**: Favourable; build a position gradually
+- **Hold**: Neutral return outlook supported by evidence. Record unmet entry triggers separately
+- **Underweight**: Unfavourable; avoid, and holders should reduce
+- **Sell**: Avoid; holders should exit"""
+
 # Returned when no rating can be read. Deliberately not one of the five tiers:
 # an unreadable decision must not be recorded or shown as a Hold call.
 UNKNOWN_RATING = "Unknown"

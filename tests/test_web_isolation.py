@@ -90,3 +90,13 @@ def test_concurrent_settings_writers_use_distinct_files(tmp_path):
         list(pool.map(lambda value: settings.save_settings(value, path), values))
     assert json.loads(path.read_text(encoding="utf-8")) in values
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("depth,env,debate", [(1, None, 2), (3, None, 3), (1, "1", 1)])
+def test_web_debate_has_at_least_two_exchanges(monkeypatch, depth, env, debate):
+    monkeypatch.delenv("TRADINGAGENTS_MAX_DEBATE_ROUNDS", raising=False)
+    if env:
+        monkeypatch.setenv("TRADINGAGENTS_MAX_DEBATE_ROUNDS", env)
+    run = settings.build_run_config({**settings.DEFAULT_WEB_SETTINGS, "research_depth": depth})
+    assert run["max_debate_rounds"] == debate
+    assert run["max_risk_discuss_rounds"] == depth

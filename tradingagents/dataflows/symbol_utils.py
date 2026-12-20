@@ -70,6 +70,10 @@ _ALIASES = {
     "FRA40": "^FCHI", "EU50": "^STOXX50E", "HK50": "^HSI",
 }
 
+# US share classes: BRK.B on most sites, BRK-B on Yahoo. No exchange suffix is
+# A, B or C, so foreign listings (SHOP.TO, AZN.L) never match.
+_US_CLASS_SHARE = re.compile(r"([A-Z]{1,5})\.([A-C])")
+
 # Yahoo symbols may contain letters, digits, and these structural characters.
 _YAHOO_SAFE = re.compile(r"^[A-Za-z0-9._\-\^=]+$")
 
@@ -110,7 +114,8 @@ def normalize_symbol(raw: str) -> str:
       2. Crypto rule: a known crypto base quoted in USD/USDT/USDC (dashed or
          not) -> ``BASE-USD``.
       3. Forex rule: six letters that are two ISO currency codes -> ``PAIR=X``.
-      4. Otherwise the upper-cased symbol is returned unchanged (plain
+      4. US share class: ``BRK.B`` -> ``BRK-B``.
+      5. Otherwise the upper-cased symbol is returned unchanged (plain
          equities, ETFs, Yahoo-native symbols like ``GC=F`` or ``^GSPC``).
 
     A trailing ``+`` (broker CFD marker, e.g. ``XAUUSD+``) is stripped before
@@ -131,6 +136,8 @@ def normalize_symbol(raw: str) -> str:
         canonical = crypto
     elif len(s) == 6 and s[:3] in _FOREX_CURRENCIES and s[3:] in _FOREX_CURRENCIES:
         canonical = f"{s}=X"
+    elif share_class := _US_CLASS_SHARE.fullmatch(s):
+        canonical = "-".join(share_class.groups())
     else:
         canonical = s
 

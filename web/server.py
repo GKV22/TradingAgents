@@ -355,8 +355,9 @@ async def analyze(body: dict) -> StreamingResponse:
                 appendix["Decision controls"] = "\n".join([f"- {r}" for r in reasons]) or "No outstanding flags"
                 emit({"type": "evaluation", "verdict": record.get("verdict") or "unknown",
                       "new_rules": record.get("new_rules", 0)})
-            label = {"blocked": "DO NOT TRADE", "review": "Manual review required",
-                     "eligible": "Eligible for review"}[eligibility]
+            from tradingagents.reporting import eligibility_label
+
+            label = eligibility_label(record, eligibility)
             decision = f"{rating} — {label}" if record else None
             if report_sections:
                 try:

@@ -80,19 +80,19 @@ class ResearchPlan(BaseModel):
     instructions the trader can execute against.
     """
 
+    rationale: str = Field(
+        description=(
+            "Conversational summary of the key points from both sides of the "
+            "debate, ending with which arguments led to the recommendation. "
+            "Speak naturally, as if to a teammate."
+        ),
+    )
     recommendation: PortfolioRating = Field(
         description=(
             "The investment recommendation. Exactly one of Buy / Overweight / "
             "Hold / Underweight / Sell. Reserve Hold for situations where the "
             "evidence on both sides is genuinely balanced; otherwise commit to "
             "the side with the stronger arguments."
-        ),
-    )
-    rationale: str = Field(
-        description=(
-            "Conversational summary of the key points from both sides of the "
-            "debate, ending with which arguments led to the recommendation. "
-            "Speak naturally, as if to a teammate."
         ),
     )
     strategic_actions: str = Field(
@@ -244,6 +244,7 @@ class ValuationInputs(BaseModel):
     bear: ScenarioInputs
     base: ScenarioInputs
     bull: ScenarioInputs
+    peer_reason: str | None = None
 
 
 class PortfolioDecision(BaseModel):
@@ -252,9 +253,11 @@ class PortfolioDecision(BaseModel):
     The model fills every field as part of its primary LLM call; no separate
     extraction pass is required. Field descriptions double as the model's
     output instructions, so the prompt body only needs to convey context and
-    the rating-scale guidance.
+    the rating-scale guidance. The scenarios come first so the model writes
+    them before it commits to a rating.
     """
 
+    valuation: ValuationInputs | None = None
     rating: PortfolioRating = Field(
         description=(
             "The final rating: the call for new money, i.e. for someone deciding "
@@ -305,13 +308,11 @@ class PortfolioDecision(BaseModel):
             "numbers do not reconcile, set the do_not_trade field and give the reason."
         ),
     )
-    valuation: ValuationInputs | None = None
     entry_trigger: str | None = None
     entry_status: Literal["ready", "wait", "insufficient"] = "insufficient"
     entry_price: float | None = None
     stop_loss: float | None = None
     position_size_pct: float | None = None
-    confidence: Literal["low", "medium", "high"] | None = None
     existing_holder_action: str | None = None
     invalidation: str | None = None
     catalysts: str | None = None
@@ -389,19 +390,57 @@ def tidy_markdown(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def render_pm_decision(decision: PortfolioDecision) -> str:
+def _rating_audit(decision: PortfolioDecision, audit: dict) -> list[str]:
+    """How the rating was set: the method's arithmetic, or why it was not checked."""
+    if audit.get("rating_basis") != "method":
+        reason = audit.get("unchecked_reason") or "no valuation result"
+        return [f"**Rating basis**: the Portfolio Manager's rating, not checked against a "
+                f"valuation ({reason})", ""]
+    basis = (f"**Rating basis**: method — weighted value {audit['weighted_value']:,.2f} against "
+             f"price {audit['price']:,.2f} (upside {audit['expected_pct']:+.1f}%); starting rating "
+             f"{audit['start_rating']}, evidence step {audit['evidence_step']:+d}.")
+    if audit.get("near_price"):
+        basis += " The base case is within 3% of the price, so the valuation gives little signal."
+    parts = [basis, ""]
+    answers = audit.get("manager_answers")
+    if answers:
+        original = answers[0].get("price_target")
+        if original is not None and abs(original - audit["weighted_value"]) > 0.01:
+            parts += [f"**Original manager target**: {original:,.2f} conflicts with the weighted value. "
+                      "Independent review required.", ""]
+    manager = audit.get("manager_rating")
+    if manager and manager != decision.rating.value:
+        parts += [f"**Portfolio Manager's view**: {manager} — differs from the method's rating, "
+                  "so the decision is not cleared for trading", ""]
+    peer = audit.get("peer")
+    if peer:
+        inside = peer["position"] == "inside"
+        line = (f"**Peer check**: base multiple {peer['multiple']:,.2f} is "
+                f"{'inside' if inside else 'outside'} peer range {peer['low']:,.2f}–{peer['high']:,.2f} "
+                f"({'' if inside else peer['position'] + '; '}{peer['n']} companies)")
+        if not inside:
+            reason = " ".join(((decision.valuation and decision.valuation.peer_reason) or "").split())
+            line += f". Reason given: {reason}" if reason else ". No reason given"
+        parts += [line, ""]
+    return parts
+
+
+def render_pm_decision(decision: PortfolioDecision, audit: dict | None = None) -> str:
     """Render a PortfolioDecision back to the markdown shape the rest of the system expects.
 
     Memory log, CLI display, and saved report files all read this markdown,
     so the rendered output preserves the exact section headers (``**Rating**``,
     ``**Executive Summary**``, ``**Investment Thesis**``) that downstream
-    parsers and the report writers already handle.
+    parsers and the report writers already handle. ``audit`` is what the
+    rating check recorded; without one, no rating basis is printed.
     """
     parts = [f"**Rating**: {decision.rating.value}", ""]
     if decision.do_not_trade:
         reason = (decision.do_not_trade_reason or "").strip() or "core figures do not reconcile"
         # Keep the typed restriction explicit even for a one-word reason like "No".
         parts += [f"**DO NOT TRADE**: Yes — {reason}", ""]
+    if audit:
+        parts += _rating_audit(decision, audit)
     parts += [
         f"**Executive Summary**: {decision.executive_summary}",
         "",

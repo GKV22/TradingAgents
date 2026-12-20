@@ -15,7 +15,17 @@ from tradingagents.dataflows.symbol_utils import (
 @pytest.mark.unit
 class TestNormalizeSymbol(unittest.TestCase):
     def test_plain_equities_unchanged(self):
-        for sym in ("AAPL", "MSFT", "TSM", "BRK.B", "0700.HK", "^GSPC", "GC=F"):
+        for sym in ("AAPL", "MSFT", "TSM", "BRK-B", "0700.HK", "^GSPC", "GC=F"):
+            self.assertEqual(normalize_symbol(sym), sym)
+
+    def test_us_class_shares_use_yahoo_dash(self):
+        # Yahoo has no data under BRK.B, the form most sources print.
+        self.assertEqual(normalize_symbol("BRK.B"), "BRK-B")
+        self.assertEqual(normalize_symbol("brk.a"), "BRK-A")
+        self.assertEqual(normalize_symbol("BF.B"), "BF-B")
+
+    def test_exchange_suffixes_keep_their_dot(self):
+        for sym in ("SHOP.TO", "AZN.L", "7203.T", "BMW.F", "ABC.V", "RELIANCE.NS", "TECK-B.TO"):
             self.assertEqual(normalize_symbol(sym), sym)
 
     def test_lowercases_are_upper(self):

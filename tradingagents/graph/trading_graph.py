@@ -620,7 +620,7 @@ class TradingAgentsGraph:
         record = review(final_state, valuation)
         final_state["run_record"] = record
         if company_name != final_state.get("company_of_interest") or str(trade_date) != final_state.get("trade_date"):
-            record.update(eligibility="blocked", do_not_trade=True, entry_status="blocked")
+            record.update(eligibility="blocked", do_not_trade=True, restricted=True, entry_status="blocked")
             record["error"] = "Run identity mismatch"
             record["reasons"].append(record["error"])
             return
@@ -692,7 +692,7 @@ class TradingAgentsGraph:
         decision = state.get("final_trade_decision", "")
         context = dict(r, facts=facts, sector=facts.get("sector"), decision_data=pm,
                        model=stamp["models"].get("portfolio_manager"), method=valuation.get("method"),
-                       confidence=pm.get("confidence"), benchmark=bench,
+                       confidence=r["evidence_confidence"]["level"], benchmark=bench,
                        sector_benchmark=sector_for(facts.get("sector"), bench),
                        industry=facts.get("industry"), cost_bps=self.config.get("cost_bps"), target=valuation.get("weighted_value"),
                        stop=pm.get("stop_loss"), entry_trigger=pm.get("entry_trigger"),

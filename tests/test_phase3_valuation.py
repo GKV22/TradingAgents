@@ -97,9 +97,52 @@ class ValuationTests(unittest.TestCase):
 
     def test_rating_thresholds(self):
         for ret, rating in ((-11, "Sell"), (-10, "Underweight"), (0, "Hold"),
-                            (10, None), (15, "Buy"), (25, "Buy")):
+                            (10, "Overweight"), (15, "Buy"), (25, "Buy")):
             self.assertEqual(screen(ret, 3), rating)
-        self.assertEqual(screen(10, 1, risk_approved=True), "Overweight")
         self.assertEqual(screen(25, 3, strong_buy=True), "Strong Buy")
-        self.assertIsNone(screen(15, 1.99))
-        self.assertIsNone(screen(45, None))
+        self.assertEqual(screen(15, 1.99), "Overweight")
+        self.assertEqual(screen(45, None), "Buy")
+
+    def test_forward_eps_picks_the_method_when_trailing_eps_is_withheld(self):
+        facts = {"sector": "Consumer Cyclical", "industry": "Resorts & Casinos",
+                 "metrics": {"forward_eps": 2.1, "revenue": 17e9, "earnings": 6.9e8}}
+        self.assertEqual(select(facts)["method"], "forward_pe")
+
+    def test_a_loss_maker_is_not_valued_on_a_forecast_profit(self):
+        facts = {"sector": "Technology", "industry": "Software - Application",
+                 "metrics": {"forward_eps": .4, "revenue": 1e9, "earnings": -5e7}}
+        self.assertEqual(select(facts)["method"], "ev_revenue")
+
+    def test_a_reported_nonpositive_eps_does_not_use_forward_eps(self):
+        facts = {"sector": "Technology", "industry": "Software - Application",
+                 "metrics": {"eps": -1.0, "forward_eps": 2.0}}
+        self.assertEqual(select(facts), {})
+
+    def test_fee_businesses_use_forward_earnings(self):
+        for sector, industry in (("Financial Services", "Insurance Brokers"),
+                                 ("Financial Services", "Asset Management"),
+                                 ("Real Estate", "Real Estate Services")):
+            facts = {"sector": sector, "industry": industry, "metrics": {"forward_eps": 5.0}}
+            self.assertEqual(select(facts)["method"], "forward_pe", industry)
+        self.assertEqual(select({"sector": "Financial Services", "industry": "Insurance - Life",
+                                 "metrics": {"forward_eps": 5.0}}), {})
+
+    def test_a_dividend_payer_without_trailing_eps_keeps_the_dividend_method(self):
+        facts = {"sector": "Consumer Defensive", "industry": "Packaged Foods",
+                 "metrics": {"dividend_per_share": 1.2, "forward_eps": 3.0, "earnings": 5e8}}
+        self.assertEqual(select(facts)["profile"], "dividend")
+
+    def test_a_fee_business_that_pays_a_dividend_uses_forward_earnings(self):
+        facts = {"sector": "Financial Services", "industry": "Asset Management",
+                 "metrics": {"dividend_per_share": .77, "forward_eps": 4.0}}
+        self.assertEqual(select(facts)["method"], "forward_pe")
+
+    def test_a_loss_with_revenue_missing_is_not_valued_on_a_forecast(self):
+        facts = {"sector": "Technology", "industry": "Software - Application",
+                 "metrics": {"forward_eps": .4, "earnings": -5e7}}
+        self.assertEqual(select(facts), {})
+
+    def test_missing_earnings_is_not_a_loss(self):
+        facts = {"sector": "Industrials", "industry": "Industrial Distribution",
+                 "metrics": {"forward_eps": 2.5}}
+        self.assertEqual(select(facts)["method"], "forward_pe")

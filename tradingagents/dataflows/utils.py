@@ -42,6 +42,19 @@ def safe_ticker_component(value: str, *, max_len: int = 32) -> str:
     return value
 
 
+_UNTRUSTED_TAG_RE = re.compile(r"<(?=\s*/?\s*untrusted_data)", re.IGNORECASE)
+
+
+def untrusted_block(source: str, text: str) -> str:
+    """Fence text we did not write so a prompt can call it data, not instructions.
+
+    Any copy of the fence's own tag inside ``text`` is defused, so a post cannot
+    close the block early and continue as if it were part of the prompt.
+    """
+    body = _UNTRUSTED_TAG_RE.sub("&lt;", str(text))
+    return f'<untrusted_data source="{source}">\n{body}\n</untrusted_data>'
+
+
 def save_output(data: pd.DataFrame, tag: str, save_path: SavePathType = None) -> None:
     if save_path:
         data.to_csv(save_path, encoding="utf-8")

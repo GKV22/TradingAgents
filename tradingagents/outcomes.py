@@ -128,6 +128,26 @@ def _group(rows):
     }
 
 
+def _method_checked(sample, days):
+    """Ratings the method set on runs that stayed blocked, scored apart from eligible ones."""
+    firsts = {}
+    for case in sorted((c for c in sample if not c["eligible"]
+                        and c["context"].get("rating_basis") == "method"),
+                       key=lambda c: c["created_at"]):
+        firsts.setdefault((case["ticker"].upper(), case["date"]), case)
+    rows = []
+    for case in firsts.values():
+        due = date.fromisoformat(case["date"]) + timedelta(days=days)
+        out = case["outcomes"].get(due.isoformat())
+        if out:
+            rows.append((out, case["rating"]))
+    by_rating = defaultdict(list)
+    for row in rows:
+        by_rating[str(row[1] or "unknown")].append(row)
+    return {"total": len(firsts), "scored": len(rows), "overall": _group(rows),
+            "by_rating": {k: _group(v) for k, v in by_rating.items()}}
+
+
 def summarize(cases, days=30, mode=""):
     mode = mode or "prospective"
     if days not in HORIZONS or mode not in ("historical", "prospective"):
@@ -163,6 +183,7 @@ def summarize(cases, days=30, mode=""):
         "blocked": len(sample) - len(eligible),
         "coverage_pct": round(100 * len(scores) / len(sample), 2) if sample else None,
         "overall": _group(scores),
+        "method_checked": _method_checked(sample, days),
         **{"by_" + name: {k: _group(rows) for k, rows in grouped.items()}
            for name, grouped in groups.items()},
     }

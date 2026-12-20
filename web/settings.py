@@ -191,7 +191,8 @@ def build_run_config(web_config: dict[str, Any]) -> dict[str, Any]:
         deep_think_llm=pm["model"],
     )
     depth = web_config.get("research_depth", 1)
-    config["max_debate_rounds"] = depth
+    # Both sides reply by default; only an explicit env value removes the floor.
+    config["max_debate_rounds"] = depth if os.environ.get("TRADINGAGENTS_MAX_DEBATE_ROUNDS") else max(2, depth)
     config["max_risk_discuss_rounds"] = depth
     config.pop("research_depth", None)
     return config

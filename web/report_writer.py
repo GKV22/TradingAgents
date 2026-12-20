@@ -86,7 +86,7 @@ def status_line(decision: str | None, missing: list[str] | tuple[str, ...] = (),
         return f'<span class="status incomplete">{text}{"; " + tail if tail else ""}</span>'
     if stopped:
         tail = "Stopped by the user. " + tail
-    if "DO NOT TRADE" in decision or "Manual review" in decision:
+    if any(x in decision for x in ("DO NOT TRADE", "Blocked pending verification", "Manual review")):
         return f'<span class="status incomplete">{esc(decision)} {tail}</span>'
     if tail:
         return (f'<span class="status incomplete">Incomplete — decision: {esc(str(decision))}; '

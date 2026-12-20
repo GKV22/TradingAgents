@@ -119,6 +119,55 @@ def write_report_tree(final_state: dict, ticker: str, save_path) -> Path:
     return save_path / "complete_report.md"
 
 
+def eligibility_label(record: dict, eligibility: str | None = None) -> str:
+    """"DO NOT TRADE" is kept for an explicit restriction; other blocks await verification."""
+    eligibility = eligibility or record.get("eligibility")
+    if eligibility == "blocked":
+        # A record saved before restrictions were told apart treats every block as one.
+        return "DO NOT TRADE" if record.get("restricted", True) else "Blocked pending verification"
+    return "Eligible for review" if eligibility == "eligible" else "Manual review required"
+
+
+def assessments(record: dict) -> list[tuple[str, str]]:
+    """The four separate assessments every report opens with."""
+    valuation = record.get("valuation") or {}
+    unchecked = record.get("rating_basis") == "unchecked"
+    reason = record.get("unchecked_reason") or "no valuation result"
+    rating = record.get("rating", "Unknown")
+    if unchecked:
+        rating += f" (not checked against a valuation: {reason})"
+    expected = valuation.get("expected_pct")
+    if type(expected) in (int, float):
+        upside = f"{expected:+.1f}% (12 months)"
+    else:
+        upside = "Not available" + (f": {reason}" if unchecked else "")
+    confidence = record.get("evidence_confidence")
+    confidence = f"{confidence['level']}: {confidence['reason']}" if confidence else "Not recorded"
+    return [("Investment rating", rating), ("Valuation upside", upside),
+            ("Evidence confidence", confidence), ("Trading eligibility", eligibility_label(record))]
+
+
+def _evidence_lines(record, pm, facts):
+    valuation = record.get("valuation") or {}
+    lines = []
+    manager = pm.get("manager_rating")
+    if record.get("rating_basis") == "method" and manager and manager != record.get("rating"):
+        lines.append(f"**Portfolio Manager's view:** {manager}, which differs from the method's rating")
+    estimates = ((facts.get("evidence") or {}).get("estimates") or {}).get("change_pct")
+    if type(estimates) in (int, float) and abs(estimates) >= 2:
+        lines.append(f"**Measured evidence:** next-year EPS estimate already {'risen' if estimates > 0 else 'fallen'}"
+                     f" {abs(estimates):.1f}% in 90 days")
+    peer = valuation.get("peer")
+    if peer:
+        inside = peer["position"] == "inside"
+        lines.append(f"**Peer check:** base multiple {peer['multiple']:,.2f} is "
+                     f"{'inside' if inside else 'outside'} the peer range {peer['low']:,.2f} to {peer['high']:,.2f} "
+                     f"({peer['n']} companies)")
+    if valuation.get("near_price"):
+        lines.append("The base case is within 3% of the price, so the valuation gives little signal.")
+    return lines
+
+
 def committee_summary(state: dict) -> str:
     """Use the exact recorded decision and calculated values, never a second model."""
     from tradingagents.privacy import redact
@@ -128,12 +177,11 @@ def committee_summary(state: dict) -> str:
     valuation = record.get("valuation") or {}
     facts = state.get("facts") or {}
     targets = valuation.get("targets") or {}
-    label = {"eligible": "Eligible for review", "blocked": "DO NOT TRADE"}.get(
-        record.get("eligibility"), "Manual review required")
-    lines = [
-        f"**{record.get('rating', 'Unknown')} · {label}**",
+    lines = [f"**{title}:** {value}" for title, value in assessments(record)]
+    lines += [
         f"{state.get('company_of_interest', '')} · {state.get('trade_date', '')} · Run {record.get('run_id', 'unrecorded')}",
     ]
+    lines.extend(_evidence_lines(record, pm, facts))
     lines.extend(f"- {reason}" for reason in record.get("reasons", []))
     if record.get("error"):
         lines.append(str(record["error"]))
@@ -160,7 +208,7 @@ def committee_summary(state: dict) -> str:
     field("Independent estimate", valuation.get("cross_check_value"))
     for title, key in (("Entry condition", "entry_trigger"), ("Entry price", "entry_price"),
                        ("Stop", "stop_loss"), ("Catalysts", "catalysts"), ("Risks", "risks"),
-                       ("Invalidation", "invalidation"), ("Confidence", "confidence")):
+                       ("Invalidation", "invalidation")):
         field(title, pm.get(key))
     field("Critic", record.get("verdict", "unavailable"))
     if facts.get("gaps"):

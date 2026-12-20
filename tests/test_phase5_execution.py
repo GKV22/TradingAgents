@@ -139,7 +139,7 @@ class GraphTests(unittest.TestCase):
             def put_writes(self, config, writes, task_id, task_path=""):
                 writes = list(writes)
                 super().put_writes(config, writes, task_id, task_path)
-                if any(channel == "market_report" for channel, _ in writes):
+                if any(channel == "market_report" and value for channel, value in writes):
                     market_saved.set()
 
         graph = self.build(checkpointer=ObservedSaver())

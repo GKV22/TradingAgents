@@ -50,13 +50,15 @@ def get_news_finnhub(ticker: str, start_date: str, end_date: str) -> str:
         raise FinnhubNotConfiguredError("FINNHUB_API_KEY environment variable is not set.")
     safe_ticker_component(ticker)
     canonical = normalize_symbol(ticker)
+    # Finnhub lists US share classes with a dot (BRK.B), Yahoo with a dash.
+    finnhub_symbol = re.sub(r"-([A-C])$", r".\1", canonical)
     start = datetime.strptime(start_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     end = datetime.strptime(end_date, "%Y-%m-%d").replace(tzinfo=timezone.utc)
 
     try:
         resp = requests.get(
             API_URL,
-            params={"symbol": canonical, "from": start_date, "to": end_date},
+            params={"symbol": finnhub_symbol, "from": start_date, "to": end_date},
             headers={"X-Finnhub-Token": api_key},
             timeout=REQUEST_TIMEOUT,
         )

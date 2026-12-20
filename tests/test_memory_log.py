@@ -771,7 +771,7 @@ class TestPortfolioManagerInjection:
         assert "**Rating**: Overweight" in md
         assert "**Executive Summary**: Build position gradually" in md
         assert "**Investment Thesis**:\n\nAI capex cycle" in md
-        assert "**Price Target**: 215.0" in md
+        assert "**Price Target**" not in md and "not checked against a valuation" in md
         assert "**Time Horizon**: 3-6 months" in md
 
     def test_pm_falls_back_to_freetext_when_structured_unavailable(self):

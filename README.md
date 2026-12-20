@@ -233,6 +233,8 @@ print(decision)
 
 See `tradingagents/default_config.py` for all configuration options.
 
+To recompute the ratings in saved run logs with a separate implementation, run `python scripts/check_ratings.py <folder>`; it exits 1 if any run disagrees.
+
 ## Persistence and Recovery
 
 TradingAgents persists two kinds of state across runs.

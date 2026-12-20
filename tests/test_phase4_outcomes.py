@@ -65,6 +65,35 @@ class LedgerTests(unittest.TestCase):
     def read(self, name="abc"):
         return json.loads((ev.CASES_DIR / f"{name}.json").read_text())
 
+    def test_method_checked_ratings_are_scored_apart(self):
+        self.save("ok")
+        self.save("blocked1", eligibility="blocked", rating_basis="method")
+        self.save("blocked2", eligibility="blocked", rating_basis="method")    # same stock and day
+        self.save("unchecked", eligibility="blocked", rating_basis="unchecked")
+        ev.record_due_outcomes(date(2024, 1, 14), quote)
+        result = ev.performance(7, "historical")
+        self.assertEqual((result["scored"], result["overall"]["n"]), (1, 1))
+        checked = result["method_checked"]
+        self.assertEqual((checked["total"], checked["scored"]), (1, 1))
+        self.assertEqual(checked["by_rating"]["Buy"]["hit_rate_pct"], 100)
+        self.assertIsNone(checked["overall"]["net_return_pct"])
+
+    def test_method_checked_cases_leave_existing_keys_unchanged(self):
+        self.save("ok")
+        self.save("old", eligibility="blocked")
+        ev.record_due_outcomes(date(2024, 1, 14), quote)
+        before = ev.performance(7, "historical")
+        self.save("blocked1", eligibility="blocked", rating_basis="method")
+        ev.record_due_outcomes(date(2024, 1, 14), quote)
+        after = ev.performance(7, "historical")
+        self.assertEqual(before["method_checked"]["total"], 0)
+        self.assertEqual(after["method_checked"]["total"], 1)
+        strip = lambda r: {k: v for k, v in r.items() if k != "method_checked"}  # noqa: E731
+        # Only the sample size moves, and coverage with it. Nothing else may.
+        moved = {"total": before["total"] + 1, "blocked": before["blocked"] + 1,
+                 "coverage_pct": round(100 * after["scored"] / after["total"], 2)}
+        self.assertEqual(strip(before) | moved, strip(after))
+
     def test_weekend_return_uses_matched_monday_entry(self):
         self.save()
         self.assertEqual(ev.record_due_outcomes(date(2024, 1, 14), quote), 1)

@@ -4,6 +4,8 @@ import re
 import yaml
 
 from tradingagents.agents.utils.rating import RATINGS_5_TIER, is_do_not_trade, parse_rating
+from tradingagents.dataflows.valuation import SPLIT_REASON
+from tradingagents.validation import screen
 
 _REPORTS = {"social": "sentiment_report", "news": "news_report",
             "fundamentals": "fundamentals_report", "market": "market_report"}
@@ -50,6 +52,54 @@ def parse_audit(text):
         return data
     except (yaml.YAMLError, ValueError, TypeError, KeyError, RecursionError):
         return {}
+
+
+_FACT_REASONS = {
+    "disputed revenue": "revenue is disputed",
+    "ordinary share basis unresolved": "the share count is unresolved",
+    "missing, stale or nonconsecutive reporting periods": "reporting periods are missing, stale or do not match",
+    "inconsistent balance sheet date": "the balance sheet is from another period",
+    "unverified price or incompatible quote and statement units": "the price or statement currency is unverified",
+    SPLIT_REASON: "a later share split is unresolved",
+}
+
+
+def evidence_confidence(state, valuation, audit):
+    """How far the inputs can be trusted, set by code from measured checks."""
+    facts = state.get("facts") or {}
+    model = (state.get("decision_data") or {}).get("valuation") or {}
+    low = []
+    if not valuation.get("available") or type(valuation.get("expected_pct")) not in (int, float):
+        low.append("no valuation upside could be computed")
+    low.extend(_FACT_REASONS.get(r, str(r)) for r in facts.get("reasons") or ())
+    if model.get("period_end") and facts.get("period_end") and model["period_end"] != facts["period_end"]:
+        low.append("the scenario period differs from the latest reported period")
+    gap = facts.get("eps_gap_pct")
+    if type(gap) in (int, float) and abs(gap) > 5:
+        low.append(f"trailing EPS differs from Yahoo's by {abs(gap):.1f}%")
+    errors = audit.get("errors", [])
+    if not audit or state.get("critic_error"):
+        low.append("the critic's review is unreadable")
+    elif (audit["run_summary"]["overall_verdict"] == "do_not_trade"
+          or any(e["severity"] == "critical" for e in errors)):
+        low.append("the critic found a critical error")
+    if low:
+        return {"level": "Low", "reason": "; ".join(dict.fromkeys(low))}
+    verdict = audit["run_summary"]["overall_verdict"]
+    missing = []
+    review_gap = valuation.get("cross_check_gap_pct")
+    if type(review_gap) not in (int, float) or review_gap > 10:
+        missing.append("no dated independent review within 10%")
+    if (valuation.get("peer") or {}).get("position") != "inside":
+        missing.append("base multiple not shown inside the peer range")
+    if type(gap) not in (int, float) or abs(gap) > 1:
+        missing.append("trailing EPS not confirmed within 1%")
+    if verdict not in ("clean", "minor_issues") or any(
+            e["severity"] in ("major", "moderate") for e in errors):
+        missing.append("the critic found issues")
+    if missing:
+        return {"level": "Moderate", "reason": "; ".join(missing)}
+    return {"level": "High", "reason": "independent review, peers and trailing EPS agree"}
 
 
 def review(state, valuation):
@@ -103,6 +153,7 @@ def review(state, valuation):
         reasons.append("Independent critic restriction")
     if any(e["severity"] in ("major", "moderate") for e in audit.get("errors", [])):
         reasons.append("Unresolved critic findings")
+    restricted = blocked
     facts = state.get("facts") or {}
     if facts.get("blocked"):
         blocked = True
@@ -118,14 +169,21 @@ def review(state, valuation):
     if rating == "Hold":
         expected = valuation.get("expected_pct")
         basis = "supported_neutral" if (
-            not reasons and not blocked and type(expected) in (float,int) and 0 <= expected < 10
+            not reasons and not blocked and type(expected) in (float, int)
+            and screen(expected, valuation.get("reward_risk"), valuation.get("evidence_step") or 0) == "Hold"
         ) else "unverified_hold"
         if basis == "unverified_hold" and not reasons:
             reasons.append("Neutral outlook lacks reconciled valuation evidence")
     elif not reasons and not blocked:
         basis = "supported_direction"
+    rating_basis, unchecked_reason = pm.get("rating_basis"), pm.get("unchecked_reason")
+    if not pm:
+        rating_basis = "unchecked"
+        unchecked_reason = valuation.get("unchecked_reason") or "the decision was plain text"
     return {"view_basis": basis, "run_id": state["run_id"], "rating": rating, "verdict": verdict,
                 "eligibility": "blocked" if blocked else "review" if reasons else "eligible",
                 "entry_status": "blocked" if blocked else status, "do_not_trade": blocked, "reasons": list(dict.fromkeys(reasons)), "valuation": valuation,
+                "evidence_confidence": evidence_confidence(state, valuation, audit),
+                "restricted": restricted, "rating_basis": rating_basis, "unchecked_reason": unchecked_reason,
                 "sections": sections, "critic": summary, "execution_metrics": state.get("execution_metrics", []),
                 "new_rules": 0}
