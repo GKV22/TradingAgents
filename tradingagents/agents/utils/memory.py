@@ -1,9 +1,27 @@
 """Append-only markdown decision log for TradingAgents."""
 
 import re
+import sqlite3
+import uuid
+from contextlib import closing
+from datetime import date, timedelta
+from functools import wraps
 from pathlib import Path
 
 from tradingagents.agents.utils.rating import parse_rating
+
+
+def _serialized(write):
+    """Serialize complete read-modify-replace cycles across web and CLI processes."""
+    @wraps(write)
+    def locked(self, *args, **kwargs):
+        if not self._log_path:
+            return
+        lock_path = self._log_path.with_name(self._log_path.name + ".lock.sqlite3")
+        with closing(sqlite3.connect(lock_path, timeout=15)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            return write(self, *args, **kwargs)
+    return locked
 
 
 class TradingMemoryLog:
@@ -27,26 +45,47 @@ class TradingMemoryLog:
 
     # --- Write path (Phase A) ---
 
+    def _replace(self, text):
+        tmp = self._log_path.with_name(uuid.uuid4().hex + ".tmp")
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            # Under the lock, replace an abandoned legacy staging file without
+            # following symlinks or opening an existing file for writing.
+            staging = self._log_path.with_suffix(".tmp")
+            if staging != self._log_path:
+                tmp.replace(staging)
+                staging.replace(self._log_path)
+            else:
+                tmp.replace(self._log_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    @_serialized
     def store_decision(
         self,
         ticker: str,
         trade_date: str,
         final_trade_decision: str,
+        rating: str | None = None,
     ) -> None:
-        """Append pending entry at end of propagate(). No LLM call."""
+        """Record a pending decision at the end of a run. No LLM call.
+
+        A rerun for the same ticker and date replaces the earlier entry
+        (pending or already scored), so there is one lesson per date and it
+        judges the decision the user saw last.
+        """
         if not self._log_path:
             return
-        # Idempotency guard: fast raw-text scan instead of full parse
-        if self._log_path.exists():
-            raw = self._log_path.read_text(encoding="utf-8")
-            for line in raw.splitlines():
-                if line.startswith(f"[{trade_date} | {ticker} |") and line.endswith("| pending]"):
-                    return
-        rating = parse_rating(final_trade_decision)
+        rating = rating or parse_rating(final_trade_decision)
+        if any(re.search(r"[|\r\n\[\]]", x) for x in (ticker, trade_date, rating)):
+            raise ValueError("invalid memory tag")
+        final_trade_decision = final_trade_decision.replace("<!-- ENTRY_END -->", "[entry delimiter]")
         tag = f"[{trade_date} | {ticker} | {rating} | pending]"
         entry = f"{tag}\n\nDECISION:\n{final_trade_decision}{self._SEPARATOR}"
-        with open(self._log_path, "a", encoding="utf-8") as f:
-            f.write(entry)
+        text = self._log_path.read_text(encoding="utf-8") if self._log_path.exists() else ""
+        prefix = f"[{trade_date} | {ticker} |"
+        kept = [b for b in text.split(self._SEPARATOR) if b.strip() and not b.strip().startswith(prefix)]
+        self._replace(self._SEPARATOR.join(kept + [entry]))
 
     # --- Read path (Phase A) ---
 
@@ -67,9 +106,16 @@ class TradingMemoryLog:
         """Return entries with outcome:pending (for Phase B)."""
         return [e for e in self.load_entries() if e.get("pending")]
 
-    def get_past_context(self, ticker: str, n_same: int = 5, n_cross: int = 3) -> str:
-        """Return formatted past context string for agent prompt injection."""
-        entries = [e for e in self.load_entries() if not e.get("pending")]
+    def get_past_context(self, ticker: str, n_same: int = 5, n_cross: int = 3,
+                         before: str | None = None) -> str:
+        """Return formatted past context string for agent prompt injection.
+
+        ``before`` is the trade date of the run asking: only lessons whose
+        outcome was known by then are shown, so a rerun of a past date never
+        sees how its own (or a later) decision turned out.
+        """
+        entries = [e for e in self.load_entries()
+                   if not e.get("pending") and (before is None or self._known_by(e, before))]
         if not entries:
             return ""
 
@@ -111,56 +157,12 @@ class TradingMemoryLog:
         its tag with return figures, and appends a REFLECTION section.  Uses
         a temp-file + os.replace() so a crash mid-write never corrupts the log.
         """
-        if not self._log_path or not self._log_path.exists():
-            return
+        self.batch_update_with_outcomes([{
+            "ticker": ticker, "trade_date": trade_date, "raw_return": raw_return,
+            "alpha_return": alpha_return, "holding_days": holding_days, "reflection": reflection,
+        }])
 
-        text = self._log_path.read_text(encoding="utf-8")
-        blocks = text.split(self._SEPARATOR)
-
-        pending_prefix = f"[{trade_date} | {ticker} |"
-        raw_pct = f"{raw_return:+.1%}"
-        alpha_pct = f"{alpha_return:+.1%}"
-
-        updated = False
-        new_blocks = []
-        for block in blocks:
-            stripped = block.strip()
-            if not stripped:
-                new_blocks.append(block)
-                continue
-
-            lines = stripped.splitlines()
-            tag_line = lines[0].strip()
-
-            if (
-                not updated
-                and tag_line.startswith(pending_prefix)
-                and tag_line.endswith("| pending]")
-            ):
-                # Parse rating from the existing pending tag
-                fields = [f.strip() for f in tag_line[1:-1].split("|")]
-                rating = fields[2]
-                new_tag = (
-                    f"[{trade_date} | {ticker} | {rating}"
-                    f" | {raw_pct} | {alpha_pct} | {holding_days}d]"
-                )
-                rest = "\n".join(lines[1:])
-                new_blocks.append(
-                    f"{new_tag}\n\n{rest.lstrip()}\n\nREFLECTION:\n{reflection}"
-                )
-                updated = True
-            else:
-                new_blocks.append(block)
-
-        if not updated:
-            return
-
-        new_blocks = self._apply_rotation(new_blocks)
-        new_text = self._SEPARATOR.join(new_blocks)
-        tmp_path = self._log_path.with_suffix(".tmp")
-        tmp_path.write_text(new_text, encoding="utf-8")
-        tmp_path.replace(self._log_path)
-
+    @_serialized
     def batch_update_with_outcomes(self, updates: list[dict]) -> None:
         """Apply multiple outcome updates in a single read + atomic write.
 
@@ -186,34 +188,27 @@ class TradingMemoryLog:
             lines = stripped.splitlines()
             tag_line = lines[0].strip()
 
-            matched = False
-            for (trade_date, ticker), upd in list(update_map.items()):
-                pending_prefix = f"[{trade_date} | {ticker} |"
-                if tag_line.startswith(pending_prefix) and tag_line.endswith("| pending]"):
-                    fields = [f.strip() for f in tag_line[1:-1].split("|")]
-                    rating = fields[2]
-                    raw_pct = f"{upd['raw_return']:+.1%}"
-                    alpha_pct = f"{upd['alpha_return']:+.1%}"
-                    new_tag = (
-                        f"[{trade_date} | {ticker} | {rating}"
-                        f" | {raw_pct} | {alpha_pct} | {upd['holding_days']}d]"
-                    )
-                    rest = "\n".join(lines[1:])
-                    new_blocks.append(
-                        f"{new_tag}\n\n{rest.lstrip()}\n\nREFLECTION:\n{upd['reflection']}"
-                    )
-                    del update_map[(trade_date, ticker)]
-                    matched = True
-                    break
-
-            if not matched:
+            fields = [f.strip() for f in tag_line[1:-1].split("|")]
+            key = tuple(fields[:2])
+            upd = update_map.get(key)
+            if not upd or not tag_line.endswith("| pending]") or len(fields) != 4:
                 new_blocks.append(block)
+                continue
+            if "expected_decision" in upd and upd["expected_decision"] != self._parse_entry(stripped)["decision"]:
+                new_blocks.append(block)
+                continue
+            trade_date, ticker, rating, _ = fields
+            known = (" | " + date.fromisoformat(upd["known_at"]).isoformat()) if upd.get("known_at") else ""
+            tag = (f"[{trade_date} | {ticker} | {rating} | {upd['raw_return']:+.1%}"
+                   f" | {upd['alpha_return']:+.1%} | {upd['holding_days']}d{known}]")
+            rest = "\n".join(lines[1:]).lstrip()
+            reflection = upd["reflection"].replace("<!-- ENTRY_END -->", "[entry delimiter]")
+            new_blocks.append(f"{tag}\n\n{rest}\n\nREFLECTION:\n{reflection}")
+            del update_map[key]
 
         new_blocks = self._apply_rotation(new_blocks)
         new_text = self._SEPARATOR.join(new_blocks)
-        tmp_path = self._log_path.with_suffix(".tmp")
-        tmp_path.write_text(new_text, encoding="utf-8")
-        tmp_path.replace(self._log_path)
+        self._replace(new_text)
 
     # --- Helpers ---
 
@@ -254,6 +249,24 @@ class TradingMemoryLog:
             kept.append(block)
         return kept
 
+    @staticmethod
+    def _known_by(entry: dict, day: str) -> bool:
+        """True when the entry's holding period had ended by ``day``.
+
+        The tag gives the period in trading sessions ("21d"); a calendar span
+        of 7/5 of that plus 4 days covers weekends and holidays.
+        """
+        try:
+            start = date.fromisoformat(str(entry["date"])[:10])
+            limit = date.fromisoformat(str(day)[:10])
+            if entry.get("known_at"):
+                return date.fromisoformat(entry["known_at"]) < limit
+        except (KeyError, ValueError):
+            return False
+        m = re.match(r"(\d+)d$", str(entry.get("holding") or ""))
+        sessions = int(m.group(1)) if m else 21
+        return start + timedelta(days=int(sessions * 7 / 5) + 4) <= limit
+
     def _parse_entry(self, raw: str) -> dict | None:
         lines = raw.strip().splitlines()
         if not lines:
@@ -272,6 +285,7 @@ class TradingMemoryLog:
             "raw": fields[3] if fields[3] != "pending" else None,
             "alpha": fields[4] if len(fields) > 4 else None,
             "holding": fields[5] if len(fields) > 5 else None,
+            "known_at": fields[6] if len(fields) > 6 else None,
         }
         body = "\n".join(lines[1:]).strip()
         decision_match = self._DECISION_RE.search(body)

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date as date_type, datetime
 from typing import Annotated
 
 import pandas as pd
@@ -8,7 +8,9 @@ from dateutil.relativedelta import relativedelta
 from .stockstats_utils import (
     StockstatsUtils,
     _assert_ohlcv_not_stale,
+    completed_cutoff,
     filter_financials_by_date,
+    history_too_short,
     load_ohlcv,
     yf_retry,
 )
@@ -46,6 +48,9 @@ def get_YFin_data_online(
     if data.index.tz is not None:
         data.index = data.index.tz_localize(None)
 
+    data = data[(data.index >= pd.Timestamp(start_date)) & (data.index <= completed_cutoff(end_dt))]
+    if data.empty:
+        raise NoMarketDataError(symbol, canonical, "no completed trading session")
     # Reject a stale frame (e.g. a year-old partial response) before it is
     # formatted into the report. Raises NoMarketDataError, which the router
     # turns into one clear unavailable signal (#1021).
@@ -187,17 +192,9 @@ def get_stock_stats_indicators_window(
 
     except NoMarketDataError:
         raise  # Unknown/delisted symbol — let the router emit the sentinel
-    except Exception as e:
-        print(f"Error getting bulk stockstats data: {e}")
-        # Fallback to original implementation if bulk method fails
-        ind_string = ""
-        curr_date_dt = datetime.strptime(curr_date, "%Y-%m-%d")
-        while curr_date_dt >= before:
-            indicator_value = get_stockstats_indicator(
-                symbol, indicator, curr_date_dt.strftime("%Y-%m-%d")
-            )
-            ind_string += f"{curr_date_dt.strftime('%Y-%m-%d')}: {indicator_value}\n"
-            curr_date_dt = curr_date_dt - relativedelta(days=1)
+    except Exception as exc:
+        # Do not amplify a failed download into one retry per calendar day.
+        return f"{indicator} unavailable ({type(exc).__name__})"
 
     result_str = (
         f"## {indicator} values from {before.strftime('%Y-%m-%d')} to {end_date}:\n\n"
@@ -230,12 +227,12 @@ def _get_stock_stats_bulk(
 
     # Create a dictionary mapping date strings to indicator values
     result_dict = {}
-    for _, row in df.iterrows():
+    for sessions, (_, row) in enumerate(df.iterrows(), start=1):
         date_str = row["Date"]
         indicator_value = row[indicator]
 
-        # Handle NaN/None values
-        if pd.isna(indicator_value):
+        # Handle NaN/None values, and averages longer than the history so far
+        if pd.isna(indicator_value) or history_too_short(indicator, sessions):
             result_dict[date_str] = "N/A"
         else:
             result_dict[date_str] = str(indicator_value)
@@ -271,11 +268,72 @@ def get_stockstats_indicator(
     return str(indicator_value)
 
 
+_LIVE_WINDOW_DAYS = 0
+
+
+def _earnings_calendar_section(ticker_obj, curr_date: str | None) -> str:
+    """Next earnings date and consensus estimates, for live runs only.
+
+    yfinance's calendar is "as of now", so for a historical ``curr_date`` it
+    would leak future information; it is only included when ``curr_date`` is
+    today. Best-effort: any failure yields an empty string.
+    """
+    try:
+        as_of = datetime.strptime(curr_date, "%Y-%m-%d").date() if curr_date else None
+    except ValueError:
+        return ""
+    today = datetime.now().date()
+    if as_of is None or abs((today - as_of).days) > _LIVE_WINDOW_DAYS:
+        return ""
+    try:
+        cal = yf_retry(lambda: ticker_obj.calendar) or {}
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(cal, dict):
+        return ""
+
+    dates = []
+    for d in cal.get("Earnings Date") or []:
+        if isinstance(d, datetime):
+            d = d.date()
+        # Not before as_of (no look-back) and not already past today.
+        if isinstance(d, date_type) and d >= max(as_of, today):
+            dates.append(d)
+    if not dates:
+        return ""
+
+    def _num(key):
+        value = cal.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    lines = [
+        "",
+        "",
+        "# Upcoming Earnings (yfinance calendar; consensus is analyst estimates for that quarter)",
+        f"Next Earnings Date: {min(dates).isoformat()} "
+        f"({(min(dates) - as_of).days} days after {as_of.isoformat()})",
+    ]
+    for label, key in (
+        ("Consensus EPS (avg)", "Earnings Average"),
+        ("Consensus EPS (low)", "Earnings Low"),
+        ("Consensus EPS (high)", "Earnings High"),
+        ("Consensus Revenue (avg)", "Revenue Average"),
+        ("Consensus Revenue (low)", "Revenue Low"),
+        ("Consensus Revenue (high)", "Revenue High"),
+    ):
+        value = _num(key)
+        if value is not None:
+            lines.append(f"{label}: {value}")
+    return "\n".join(lines)
+
+
 def get_fundamentals(
     ticker: Annotated[str, "ticker symbol of the company"],
-    curr_date: Annotated[str, "current date (not used for yfinance)"] = None
+    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
 ):
     """Get company fundamentals overview from yfinance."""
+    if curr_date and str(curr_date) != date_type.today().isoformat():
+        return "Unavailable: Yahoo does not supply dated publication vintages for this request."
     canonical = normalize_symbol(ticker)
     try:
         ticker_obj = yf.Ticker(canonical)
@@ -294,7 +352,7 @@ def get_fundamentals(
             ("PEG Ratio", info.get("pegRatio")),
             ("Price to Book", info.get("priceToBook")),
             ("EPS (TTM)", info.get("trailingEps")),
-            ("Forward EPS", info.get("forwardEps")),
+            ("Forward EPS (analyst consensus, usually adjusted/non-GAAP)", info.get("forwardEps")),
             ("Dividend Yield", info.get("dividendYield")),
             ("Beta", info.get("beta")),
             ("52 Week High", info.get("fiftyTwoWeekHigh")),
@@ -312,7 +370,8 @@ def get_fundamentals(
             ("Debt to Equity", info.get("debtToEquity")),
             ("Current Ratio", info.get("currentRatio")),
             ("Book Value", info.get("bookValue")),
-            ("Free Cash Flow", info.get("freeCashflow")),
+            ("Free Cash Flow (vendor levered definition; differs from operating cash flow - capex)",
+             info.get("freeCashflow")),
         ]
 
         lines = []
@@ -330,7 +389,7 @@ def get_fundamentals(
         header = f"# Company Fundamentals for {canonical}\n"
         header += f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
 
-        return header + "\n".join(lines)
+        return header + "\n".join(lines) + _earnings_calendar_section(ticker_obj, curr_date)
 
     except NoMarketDataError:
         raise
@@ -344,6 +403,8 @@ def get_balance_sheet(
     curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
 ):
     """Get balance sheet data from yfinance."""
+    if curr_date and str(curr_date) != date_type.today().isoformat():
+        return "Unavailable: Yahoo does not supply dated publication vintages for this request."
     canonical = normalize_symbol(ticker)
     try:
         ticker_obj = yf.Ticker(canonical)
@@ -379,6 +440,8 @@ def get_cashflow(
     curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
 ):
     """Get cash flow data from yfinance."""
+    if curr_date and str(curr_date) != date_type.today().isoformat():
+        return "Unavailable: Yahoo does not supply dated publication vintages for this request."
     canonical = normalize_symbol(ticker)
     try:
         ticker_obj = yf.Ticker(canonical)
@@ -414,6 +477,8 @@ def get_income_statement(
     curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
 ):
     """Get income statement data from yfinance."""
+    if curr_date and str(curr_date) != date_type.today().isoformat():
+        return "Unavailable: Yahoo does not supply dated publication vintages for this request."
     canonical = normalize_symbol(ticker)
     try:
         ticker_obj = yf.Ticker(canonical)

@@ -25,6 +25,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from html import escape
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import anthropic as anthropic_sdk
 import keyring
@@ -84,9 +85,12 @@ def make_logger(name: str = "ibd_digest") -> logging.Logger:
     logger = logging.getLogger(name)
     if logger.handlers:
         return logger
+    logger.propagate = False
     logger.setLevel(logging.INFO)
     fmt = SanitizingFormatter("%(asctime)s %(levelname)s %(message)s")
-    fh = logging.FileHandler(LOGS_DIR / "ibd_digest.log", encoding="utf-8")
+    fh = logging.handlers.RotatingFileHandler(
+        LOGS_DIR / "ibd_digest.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+    )
     fh.setFormatter(fmt)
     logger.addHandler(fh)
     ch = logging.StreamHandler(sys.stdout)
@@ -195,9 +199,9 @@ def summarize(
                 max_tokens=2048,
                 messages=messages,
             )
-        except anthropic_sdk.RateLimitError as exc:
+        except anthropic_sdk.RateLimitError:
             if attempt >= 3:
-                raise SummarizationError(f"Rate limit persisted after 4 attempts: {exc}") from exc
+                raise SummarizationError("Rate limit persisted after 4 attempts") from None
             log.warning("Rate limit hit (attempt %d), waiting %ds...", attempt + 1, RATE_LIMIT_WAIT)
             time.sleep(RATE_LIMIT_WAIT)
             continue
@@ -209,7 +213,7 @@ def summarize(
             data = json.loads(json_str)
             return DigestSchema(**data)
         except Exception as exc:
-            log.warning("summarize attempt %d failed: %s", attempt + 1, exc)
+            log.warning("summarize attempt %d failed: %s", attempt + 1, type(exc).__name__)
             if attempt == 0:
                 # Retry: send only assistant reply + correction (not the full PDF again)
                 messages = [
@@ -299,11 +303,13 @@ def send_email(html_body: str, subject: str) -> None:
 def send_alert(message: str) -> None:
     """Send plain-text alert email. Falls back to file if SMTP fails."""
     subject = "IBD Digest ERROR"
-    html = f"<html><body><h2>IBD Digest Error</h2><pre>{message}</pre></body></html>"
+    message = _build_secret_pattern().sub("***REDACTED***", message)
+    message = re.sub(r"https?://\S+", "[URL removed]", message, flags=re.IGNORECASE)
+    html = f"<html><body><h2>IBD Digest Error</h2><pre>{escape(message)}</pre></body></html>"
     try:
         send_email(html, subject)
     except Exception as exc:
-        log.error("Alert email also failed: %s", exc)
+        log.error("Alert email also failed: %s", type(exc).__name__)
         fallback = REPORTS_DIR / f"ibd_alert_{date.today().isoformat()}.html"
         fallback.write_text(
             f"<html><body><pre>{escape(message)}</pre></body></html>", encoding="utf-8"
@@ -340,7 +346,7 @@ def _force_chrome_pdf_download() -> None:
         prefs_path.write_text(_json.dumps(prefs), encoding="utf-8")
         log.info("Chrome preference set: PDFs will download instead of opening in viewer")
     except Exception as exc:
-        log.warning("Could not patch Chrome PDF preference: %s", exc)
+        log.warning("Could not patch Chrome PDF preference: %s", type(exc).__name__)
 
 
 async def _download_pdf_async(headless: bool = False) -> str:
@@ -372,7 +378,8 @@ async def _download_pdf_async(headless: bool = False) -> str:
             )
             tab = await browser.get(EIBD_URL)
 
-            if "research.investors.com" not in tab.url:
+            origin = urlsplit(tab.url)
+            if origin.scheme != "https" or origin.netloc.lower() != "research.investors.com":
                 raise RuntimeError("Session expired — run: python scripts/ibd_save_session.py")
 
             await tab.set_download_path(download_dir)
@@ -380,31 +387,6 @@ async def _download_pdf_async(headless: bool = False) -> str:
             # Wait for SPA to render
             log.info("Waiting for SPA to render...")
             await asyncio.sleep(8)
-
-            # Screenshot for debugging page layout / button positions
-            try:
-                dbg_shot = ROOT / "reports" / f"debug_eibd_{attempt}.png"
-                await tab.save_screenshot(str(dbg_shot))
-                log.info("Debug screenshot: %s", dbg_shot)
-            except Exception as _se:
-                log.warning("Screenshot failed: %s", _se)
-
-            # Monitor network for PDF response — catches download regardless of Chrome save path
-            import nodriver.cdp.network as _cdp_net
-
-            captured_pdf_url: list[str] = []
-
-            async def _on_response(
-                event: _cdp_net.ResponseReceived,
-                _cpdf: list = captured_pdf_url,
-            ) -> None:
-                url = event.response.url
-                mime = (event.response.mime_type or "").lower()
-                if "pdf" in mime or url.lower().endswith(".pdf"):
-                    log.info("PDF response captured: %s", url)
-                    _cpdf.append(url)
-
-            tab.add_handler(_cdp_net.ResponseReceived, _on_response)
 
             # Click the Newest Issue Download button specifically.
             # eIBD uses Stencil.js (open shadow DOM) so JS can traverse shadow roots.
@@ -473,11 +455,10 @@ async def _download_pdf_async(headless: bool = False) -> str:
             clicked_directly = False
             try:
                 js_result = await tab.evaluate(_JS_CLICK_NEWEST)
-                log.info("JS newest-issue click result: %s", js_result)
-                if js_result and js_result.startswith("clicked_"):
+                if isinstance(js_result, str) and js_result.startswith("clicked_"):
                     clicked_directly = True
             except Exception as exc:
-                log.warning("JS newest issue approach failed: %s", exc)
+                log.warning("JS newest issue approach failed: %s", type(exc).__name__)
 
             if not clicked_directly:
                 # Fallback: nodriver find nearest "Newest Issue!" element and use its position
@@ -500,7 +481,7 @@ async def _download_pdf_async(headless: bool = False) -> str:
                                 clicked_directly = True
                                 break
                 except Exception as exc:
-                    log.warning("Coordinate fallback failed: %s", exc)
+                    log.warning("Coordinate fallback failed: %s", type(exc).__name__)
 
             if not clicked_directly:
                 # Last resort: find any element with "Download" text
@@ -511,23 +492,14 @@ async def _download_pdf_async(headless: bool = False) -> str:
                 except Exception:
                     btn = None
                 if btn:
-                    log.info("nodriver found element tag=%s text=%r", btn.tag_name, btn.text)
-                    try:
-                        btn_html = await btn.apply(
-                            "function() { return this.outerHTML + ' | parent: ' + (this.parentElement ? this.parentElement.outerHTML.slice(0,300) : 'none'); }"
-                        )
-                        log.info("Download element HTML: %s", str(btn_html)[:600])
-                    except Exception:
-                        pass
                     await btn.click()
                 else:
                     log.info("Falling back to coordinate click at (480, 581)...")
                     await tab.mouse_click(480, 581)
 
             await asyncio.sleep(3)
-            log.info("URL after click: %s", tab.url)
 
-            # Poll for file in download_dir OR capture via network handler
+            # Keep cookies scoped to the browser. Never replay a captured URL.
             log.info("Waiting for download to complete...")
             pdf_path: Path | None = None
             for _ in range(DOWNLOAD_WAIT_SECONDS):
@@ -536,32 +508,10 @@ async def _download_pdf_async(headless: bool = False) -> str:
                 in_progress = set(download_dir.glob("*.crdownload"))
                 if new_pdfs and not in_progress:
                     pdf_path = next(iter(new_pdfs))
-                    log.info("PDF found in download dir: %s", pdf_path)
                     break
 
-            # Fallback: use network-captured PDF URL + browser cookies
-            if pdf_path is None and captured_pdf_url:
-                log.info(
-                    "File poll timed out; downloading via captured URL: %s", captured_pdf_url[0]
-                )
-                cookies_list = await browser.cookies.get_all()
-                cookie_header = "; ".join(f"{c.name}={c.value}" for c in cookies_list)
-                import urllib.request as _urlreq
-
-                req = _urlreq.Request(
-                    captured_pdf_url[0],
-                    headers={
-                        "Cookie": cookie_header,
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    },
-                )
-                with _urlreq.urlopen(req, timeout=60) as resp:
-                    Path(final_path).write_bytes(resp.read())
-                log.info("PDF downloaded via URL fallback")
-                return final_path  # skip shutil.move below
-
             if pdf_path is None:
-                raise RuntimeError("Download timed out — no PDF received and no URL captured")
+                raise RuntimeError("Download timed out — no browser PDF received")
 
             _stop = browser.stop()
             if asyncio.iscoroutine(_stop):
@@ -577,9 +527,7 @@ async def _download_pdf_async(headless: bool = False) -> str:
             return final_path
 
         except Exception as exc:
-            import traceback as _tb
-
-            log.warning("Attempt %d failed: %s\n%s", attempt + 1, exc, _tb.format_exc())
+            log.warning("Attempt %d failed: %s", attempt + 1, type(exc).__name__)
             if browser:
                 try:
                     result = browser.stop()
@@ -591,8 +539,8 @@ async def _download_pdf_async(headless: bool = False) -> str:
                 Path(final_path).unlink(missing_ok=True)
                 shutil.rmtree(str(download_dir), ignore_errors=True)
                 raise RuntimeError(
-                    f"Failed to download eIBD PDF after {MAX_RETRIES + 1} attempts: {exc}"
-                ) from exc
+                    f"Failed to download eIBD PDF after {MAX_RETRIES + 1} attempts ({type(exc).__name__})"
+                ) from None
 
     raise RuntimeError("Unexpected exit from retry loop")
 
@@ -639,8 +587,8 @@ def main(pdf_path: str | None = None) -> None:
         log.info("Digest sent successfully.")
 
     except Exception as exc:
-        log.error("Pipeline failed: %s", exc)
-        send_alert(str(exc))
+        log.error("Pipeline failed: %s", type(exc).__name__)
+        send_alert(f"IBD digest failed ({type(exc).__name__}). Check the local log.")
         if downloaded and path:
             cleanup(path)
         sys.exit(1)

@@ -25,6 +25,7 @@ from tradingagents.agents.utils.agent_states import AgentState
 
 from .analyst_execution import build_analyst_execution_plan
 from .conditional_logic import ConditionalLogic
+from .execution import Execution
 
 # Every target a shared conditional router can return. Each edge driven by the
 # router maps all of them, so a fall-through return (e.g. under prompt/i18n/
@@ -51,8 +52,10 @@ class GraphSetup:
         role_llms: dict[str, Any],
         tool_nodes: dict[str, ToolNode],
         conditional_logic: ConditionalLogic,
+        config: dict | None = None,
     ):
         """Initialize with required components."""
+        self.config = config or {}
         self.role_llms = role_llms
         self.tool_nodes = tool_nodes
         self.conditional_logic = conditional_logic
@@ -69,6 +72,16 @@ class GraphSetup:
         """
         plan = build_analyst_execution_plan(selected_analysts)
 
+        if len({s.key for s in plan.specs}) != len(plan.specs):
+            raise ValueError("duplicate analyst key")
+        execution = Execution(self.config)
+        parallel = self.config.get("parallel_analysts", False)
+        if type(parallel) is not bool:
+            raise ValueError("parallel_analysts must be a boolean")
+        opener = self.config.get("debate_opener", "bull")
+        if opener not in ("bull", "bear"):
+            raise ValueError("debate_opener must be bull or bear")
+        first = "Bull Researcher" if opener == "bull" else "Bear Researcher"
         llms = self.role_llms
         analyst_factories = {
             "market": lambda: create_market_analyst(llms["analysts"]),
@@ -88,51 +101,46 @@ class GraphSetup:
         neutral_analyst = create_neutral_debator(llms["debators"])
         conservative_analyst = create_conservative_debator(llms["debators"])
         portfolio_manager_node = create_portfolio_manager(llms["portfolio_manager"])
-        report_critic_node = create_report_critic(llms["portfolio_manager"])
+        report_critic_node = create_report_critic(llms.get("report_critic", llms["portfolio_manager"]))
 
         # Create workflow
         workflow = StateGraph(AgentState)
 
-        # Add analyst nodes to the graph
         for spec in plan.specs:
-            workflow.add_node(spec.agent_node, analyst_factories[spec.key]())
-            workflow.add_node(spec.clear_node, create_msg_delete())
-            workflow.add_node(spec.tool_node, self.tool_nodes[spec.key])
-
-        # Add other nodes
-        workflow.add_node("Bull Researcher", bull_researcher_node)
-        workflow.add_node("Bear Researcher", bear_researcher_node)
-        workflow.add_node("Research Manager", research_manager_node)
-        workflow.add_node("Trader", trader_node)
-        workflow.add_node("Aggressive Analyst", aggressive_analyst)
-        workflow.add_node("Neutral Analyst", neutral_analyst)
-        workflow.add_node("Conservative Analyst", conservative_analyst)
-        workflow.add_node("Portfolio Manager", portfolio_manager_node)
-        workflow.add_node("Report Critic", report_critic_node)
-
-        # Define edges
-        # Start with the first analyst
-        workflow.add_edge(START, plan.specs[0].agent_node)
-
-        # Connect analysts in sequence
-        for i, spec in enumerate(plan.specs):
-            current_analyst = spec.agent_node
-            current_tools = spec.tool_node
-            current_clear = spec.clear_node
-
-            # Add conditional edges for current analyst
-            workflow.add_conditional_edges(
-                current_analyst,
-                getattr(self.conditional_logic, f"should_continue_{spec.key}"),
-                [current_tools, current_clear],
-            )
-            workflow.add_edge(current_tools, current_analyst)
-
-            # Connect to next analyst or to Bull Researcher if this is the last analyst
-            if i < len(plan.specs) - 1:
-                workflow.add_edge(current_clear, plan.specs[i + 1].agent_node)
+            analyst = analyst_factories[spec.key]()
+            tools = self.tool_nodes[spec.key]
+            router = getattr(self.conditional_logic, f"should_continue_{spec.key}")
+            if parallel:
+                workflow.add_node(spec.agent_node, execution.isolated(spec, analyst, tools, router))
+                workflow.add_edge(START, spec.agent_node)
             else:
-                workflow.add_edge(current_clear, "Bull Researcher")
+                workflow.add_node(spec.agent_node, execution.measure(spec.agent_node, analyst))
+                workflow.add_node(spec.tool_node, execution.measure(spec.agent_node, tools))
+                workflow.add_node(spec.clear_node, create_msg_delete())
+                workflow.add_conditional_edges(spec.agent_node, router, [spec.tool_node, spec.clear_node])
+                workflow.add_edge(spec.tool_node, spec.agent_node)
+
+        for role, node in (
+            ("Bull Researcher", bull_researcher_node),
+            ("Bear Researcher", bear_researcher_node),
+            ("Research Manager", research_manager_node),
+            ("Trader", trader_node),
+            ("Aggressive Analyst", aggressive_analyst),
+            ("Neutral Analyst", neutral_analyst),
+            ("Conservative Analyst", conservative_analyst),
+            ("Portfolio Manager", portfolio_manager_node),
+            ("Report Critic", report_critic_node),
+        ):
+            workflow.add_node(role, execution.measure(role, node))
+
+        if parallel:
+            # A single all-of barrier prevents a partial or repeated research debate.
+            workflow.add_edge([spec.agent_node for spec in plan.specs], first)
+        else:
+            workflow.add_edge(START, plan.specs[0].agent_node)
+            for left, right in zip(plan.specs, plan.specs[1:], strict=False):
+                workflow.add_edge(left.clear_node, right.agent_node)
+            workflow.add_edge(plan.specs[-1].clear_node, first)
 
         # Both research-debate edges share the complete DEBATE_PATH_MAP (#1088).
         for debate_node in ("Bull Researcher", "Bear Researcher"):

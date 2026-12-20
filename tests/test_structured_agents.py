@@ -166,7 +166,8 @@ def test_invoke_structured_falls_back_when_result_is_none():
     out = invoke_structured_or_freetext(
         structured, plain, "prompt", render=lambda r: r.rating, agent_name="t"
     )
-    assert out == "FREETEXT"
+    # The fallback answer is kept, under a note saying it skipped the schema.
+    assert out.endswith("FREETEXT") and "free-text fallback" in out
     plain.invoke.assert_called_once()
 
 
@@ -367,6 +368,13 @@ def _structured_sentiment_llm(captured: dict, report: SentimentReport | None = N
 
 @pytest.mark.unit
 class TestSentimentAnalystAgent:
+    @pytest.fixture(autouse=True)
+    def offline_sources(self, monkeypatch):
+        from tradingagents.agents.analysts import sentiment_analyst as source
+        monkeypatch.setattr(source.get_news, "func", lambda *args: "Recorded news")
+        monkeypatch.setattr(source, "fetch_stocktwits_messages", lambda *a, **k: "Recorded sentiment")
+        monkeypatch.setattr(source, "fetch_reddit_posts", lambda *a, **k: "Recorded posts")
+
     def test_structured_path_produces_rendered_markdown(self):
         captured = {}
         report = SentimentReport(
@@ -405,4 +413,5 @@ class TestSentimentAnalystAgent:
         llm = MagicMock()
         llm.with_structured_output.return_value = structured
         llm.invoke.return_value = MagicMock(content=plain)
-        assert create_sentiment_analyst(llm)(_make_sentiment_state())["sentiment_report"] == plain
+        report = create_sentiment_analyst(llm)(_make_sentiment_state())["sentiment_report"]
+        assert report.endswith(plain) and "free-text fallback" in report

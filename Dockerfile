@@ -7,7 +7,9 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /build
-COPY . .
+COPY pyproject.toml README.md LICENSE ./
+COPY tradingagents/ ./tradingagents/
+COPY cli/ ./cli/
 RUN pip install --no-cache-dir .
 
 FROM python:3.12-slim
@@ -22,7 +24,5 @@ RUN useradd --create-home appuser \
  && install -d -m 0755 -o appuser -g appuser /home/appuser/.tradingagents
 USER appuser
 WORKDIR /home/appuser/app
-
-COPY --from=builder --chown=appuser:appuser /build .
 
 ENTRYPOINT ["tradingagents"]

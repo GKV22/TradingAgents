@@ -51,7 +51,7 @@ def bind_structured(llm: Any, schema: type[T], agent_name: str) -> Any | None:
         logger.warning(
             "%s: provider does not support with_structured_output (%s); "
             "falling back to free-text generation",
-            agent_name, exc,
+            agent_name, type(exc).__name__,
         )
         return None
 
@@ -82,8 +82,14 @@ def invoke_structured_or_freetext(
         except Exception as exc:
             logger.warning(
                 "%s: structured-output invocation failed (%s); retrying once as free text",
-                agent_name, exc,
+                agent_name, type(exc).__name__,
             )
+            # Say so in the text itself: a reader (and the next agent) must
+            # know this answer skipped the schema and its call was read from prose.
+            note = (f"> **Note:** {agent_name} answered by free-text fallback because the "
+                    f"structured call failed ({type(exc).__name__}). Its call and "
+                    "figures were read from its text.\n\n")
+            return note + plain_llm.invoke(prompt).content
 
     response = plain_llm.invoke(prompt)
     return response.content

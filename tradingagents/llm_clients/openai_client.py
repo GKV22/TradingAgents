@@ -340,6 +340,13 @@ class OpenAIClient(BaseLLMClient):
                 continue
             llm_kwargs[key] = self.kwargs[key]
 
+        # Unset temperature: 0 where the model honours it, so the same inputs
+        # give the same analysis. Reasoning models (gpt-5, o-series) reject or
+        # ignore it, and other providers keep their own default.
+        if ("temperature" not in self.kwargs and self.provider == "openai"
+                and not _supports_reasoning_effort(self.model)):
+            llm_kwargs["temperature"] = 0.0
+
         # The subclass (provider quirks) comes from the registry spec.
         return chat_cls(**llm_kwargs)
 

@@ -15,7 +15,12 @@ from collections.abc import Iterable
 import pandas as pd
 from stockstats import wrap
 
-from tradingagents.dataflows.stockstats_utils import load_ohlcv
+from tradingagents.dataflows.stockstats_utils import (
+    _clean_dataframe,
+    completed_cutoff,
+    history_too_short,
+    load_ohlcv,
+)
 
 # A fixed, common indicator set so the snapshot is the same shape every run.
 DEFAULT_SNAPSHOT_INDICATORS: tuple[str, ...] = (
@@ -36,10 +41,8 @@ def _verified_rows(symbol: str, curr_date: str) -> pd.DataFrame:
     if data is None or data.empty:
         raise ValueError(f"No OHLCV data available for {symbol}.")
 
-    df = data.copy()
-    df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-    df = df.dropna(subset=["Date"])
-    df = df[df["Date"] <= pd.to_datetime(curr_date)].sort_values("Date")
+    df = _clean_dataframe(data.copy())
+    df = df[df["Date"] <= completed_cutoff(curr_date)]
     if df.empty:
         raise ValueError(f"No OHLCV rows on or before {curr_date} for {symbol}.")
     return df
@@ -75,6 +78,9 @@ def build_verified_market_snapshot(
     selected = tuple(indicators or DEFAULT_SNAPSHOT_INDICATORS)
     indicator_values: dict[str, str] = {}
     for name in selected:
+        if history_too_short(name, len(df)):
+            indicator_values[name] = "N/A (insufficient sessions)"
+            continue
         try:
             stock_df[name]  # triggers stockstats calculation
             indicator_values[name] = _fmt(stock_df.iloc[-1][name])

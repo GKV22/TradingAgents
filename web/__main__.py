@@ -8,6 +8,12 @@ from dotenv import load_dotenv
 load_dotenv()
 load_dotenv(".env.enterprise", override=False)
 
+# Before any HTTPS client is created: trust the OS certificate store so
+# antivirus HTTPS scanning (Norton Web/Mail Shield) doesn't break API calls.
+from tradingagents.tls import use_system_trust_store  # noqa: E402
+
+use_system_trust_store()
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="TradingAgents Web UI")
@@ -18,10 +24,13 @@ def main() -> None:
 
     if args.dev:
         os.environ["TRADINGAGENTS_WEB_DEV"] = "1"
+    if args.host not in ("127.0.0.1", "::1", "localhost"):
+        parser.error("This service has no login. Choose a loopback address.")
 
     import uvicorn
 
-    url = f"http://{args.host}:{args.port}"
+    host = "[::1]" if args.host == "::1" else args.host
+    url = f"http://{host}:{args.port}"
     print(f"TradingAgents Web UI -> {url}")
     if not args.dev:
         webbrowser.open(url)
@@ -31,6 +40,7 @@ def main() -> None:
         host=args.host,
         port=args.port,
         reload=False,
+        proxy_headers=False,
     )
 
 
