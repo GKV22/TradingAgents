@@ -23,13 +23,13 @@ from starlette.datastructures import Headers
 
 from tradingagents.privacy import redact
 from web import model_list
+from web.paths import analysis_date, valid_component
 from web.settings import (
     _SETTINGS_PATH as _DEFAULT_SETTINGS_PATH,
     DEFAULT_WEB_SETTINGS,
     build_run_config,
     load_settings,
     save_settings,
-    validate_settings,
 )
 
 SETTINGS_PATH = _DEFAULT_SETTINGS_PATH
@@ -97,6 +97,12 @@ class RefuseCrossSiteWrites:
         if scope["type"] != "http":
             await self.inner(scope, receive, send)
             return
+        # Reject unsafe decoded components before either static file handler
+        # can resolve a drive, UNC path or device name on Windows.
+        path = scope["path"]
+        if path != "/" and not all(valid_component(part) for part in path[1:].removesuffix("/").split("/")):
+            await JSONResponse({"detail": "Invalid path"}, status_code=404)(scope, receive, send)
+            return
         headers = Headers(scope=scope)
         host = headers.get("host", "")
         peer = scope.get("client")
@@ -151,9 +157,7 @@ _executor = ThreadPoolExecutor(max_workers=1)
 @app.get("/api/settings")
 async def get_settings() -> dict:
     try:
-        settings = load_settings(SETTINGS_PATH)
-        validate_settings(settings)
-        return settings
+        return load_settings(SETTINGS_PATH)
     except (ValueError, TypeError, OSError) as exc:
         raise HTTPException(status_code=422, detail="Invalid saved settings. Check web_config.json.") from exc
 
@@ -163,10 +167,11 @@ async def post_settings(body: dict) -> dict:
     # Only the settings the UI knows; anything else is dropped, not stored.
     known = {k: v for k, v in body.items() if k in DEFAULT_WEB_SETTINGS}
     try:
-        validate_settings(known)
+        save_settings(known, SETTINGS_PATH)
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=redact(str(exc))) from exc
-    save_settings(known, SETTINGS_PATH)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Unable to save settings.") from exc
     return known
 
 
@@ -239,11 +244,6 @@ def _score_due_outcomes(graph) -> None:
 @app.post("/api/analyze")
 async def analyze(body: dict) -> StreamingResponse:
     global _analysis_running, _cancel_flag, _active_run_id, _finalizing
-    if _analysis_running:
-        detail = ("The stopped run is still finishing its current step; try again shortly"
-                  if _cancel_flag.is_set() else "Analysis already running")
-        raise HTTPException(status_code=409, detail=detail)
-
     if not isinstance(body.get("ticker"), str) or not isinstance(body.get("date"), str):
         raise HTTPException(status_code=422, detail="ticker and date must be strings")
     ticker: str = body["ticker"].strip().upper()
@@ -251,21 +251,12 @@ async def analyze(body: dict) -> StreamingResponse:
     if not ticker or not date:
         raise HTTPException(status_code=422, detail="ticker and date are required")
 
-    from tradingagents.dataflows.utils import safe_ticker_component
-
-    try:
-        safe_ticker_component(ticker)
-    except ValueError as err:
-        raise HTTPException(status_code=422, detail=f"Invalid ticker: {ticker!r}") from err
-
     from datetime import date as date_type
 
     try:
-        parsed = date_type.fromisoformat(date)
-        if parsed.isoformat() != date:
-            raise ValueError("Use YYYY-MM-DD")
+        parsed = analysis_date(ticker, date)
     except ValueError as err:
-        raise HTTPException(status_code=422, detail=f"Invalid date format: {date}") from err
+        raise HTTPException(status_code=422, detail="Invalid ticker or date (YYYY-MM-DD)") from err
     if parsed > date_type.today():
         raise HTTPException(
             status_code=422, detail=f"Analysis date cannot be in the future ({date})"
@@ -289,8 +280,8 @@ async def analyze(body: dict) -> StreamingResponse:
 
     def _run() -> None:
         global _analysis_running, _active_run_id, _finalizing
-        _emitted_sections.clear()
-        _analyst_reports.clear()
+        emitted_sections: set[str] = set()
+        analyst_reports: dict[str, str] = {}
         report_sections: dict[str, tuple[str, str]] = {}
         run_start = time.monotonic()
         appendix = {"Run ID": run_id}
@@ -321,7 +312,7 @@ async def analyze(body: dict) -> StreamingResponse:
                     if cancel.is_set():
                         break
                     state.update(chunk)
-                    for event in _translate_chunk(chunk, analysts, stats, start):
+                    for event in _translate_chunk(chunk, analysts, stats, start, emitted_sections, analyst_reports):
                         if event["type"] == "report_section":
                             event["content"] = redact(event["content"])
                             report_sections[event["section"]] = (event["title"], event["content"])
@@ -405,7 +396,9 @@ async def analyze(body: dict) -> StreamingResponse:
 
     with _run_lock:
         if _analysis_running:
-            raise HTTPException(status_code=409, detail="Analysis already running")
+            detail = ("The stopped run is still finishing its current step; try again shortly"
+                      if _cancel_flag.is_set() else "Analysis already running")
+            raise HTTPException(status_code=409, detail=detail)
         _analysis_running = True
         _active_run_id = run_id
         _cancel_flag = cancel
@@ -474,16 +467,13 @@ _SECTION_TITLES = {
     "analyst_review": "Quality Review",
 }
 
-# Module-level tracking state — cleared at the start of each _run() call
-_emitted_sections: set[str] = set()
-_analyst_reports: dict[str, str] = {}
-
-
 def _translate_chunk(
     chunk: dict,
     selected_analysts: list[str],
     stats_handler: Any,
     start_time: float,
+    emitted_sections: set[str],
+    analyst_reports: dict[str, str],
 ) -> list[dict]:
     """Convert one graph stream chunk into a list of SSE event dicts."""
     events: list[dict] = []
@@ -496,19 +486,19 @@ def _translate_chunk(
         report_key = _ANALYST_REPORT_KEYS[key]
         agent_name = _ANALYST_NAMES[key]
         if chunk.get(report_key):
-            _analyst_reports[key] = chunk[report_key]
-        has_report = bool(_analyst_reports.get(key))
+            analyst_reports[key] = chunk[report_key]
+        has_report = bool(analyst_reports.get(key))
         if has_report:
-            if report_key not in _emitted_sections:
+            if report_key not in emitted_sections:
                 events.append(
                     {
                         "type": "report_section",
                         "section": report_key,
                         "title": _SECTION_TITLES[report_key],
-                        "content": _analyst_reports[key],
+                        "content": analyst_reports[key],
                     }
                 )
-                _emitted_sections.add(report_key)
+                emitted_sections.add(report_key)
             events.append({"type": "agent_status", "agent": agent_name, "status": "completed"})
         elif not found_active:
             events.append({"type": "agent_status", "agent": agent_name, "status": "in_progress"})
@@ -517,7 +507,7 @@ def _translate_chunk(
             events.append({"type": "agent_status", "agent": agent_name, "status": "pending"})
 
     # When all selected analysts are done, start research team (only while research hasn't completed)
-    if not found_active and selected_analysts and "investment_plan" not in _emitted_sections:
+    if not found_active and selected_analysts and "investment_plan" not in emitted_sections:
         events.append({"type": "agent_status", "agent": "Bull Researcher", "status": "in_progress"})
 
     # ── Research team ─────────────────────────────────────────────────────
@@ -526,10 +516,10 @@ def _translate_chunk(
         bull = (debate.get("bull_history") or "").strip()
         bear = (debate.get("bear_history") or "").strip()
         judge = (debate.get("judge_decision") or "").strip()
-        if (bull or bear) and "investment_plan" not in _emitted_sections:
+        if (bull or bear) and "investment_plan" not in emitted_sections:
             for agent in ("Bull Researcher", "Bear Researcher", "Research Manager"):
                 events.append({"type": "agent_status", "agent": agent, "status": "in_progress"})
-        if judge and "investment_plan" not in _emitted_sections:
+        if judge and "investment_plan" not in emitted_sections:
             # Emit all research team sections together once judge has decided,
             # so each section contains the complete accumulated history.
             if bull:
@@ -541,7 +531,7 @@ def _translate_chunk(
                         "content": bull,
                     }
                 )
-                _emitted_sections.add("bull_report")
+                emitted_sections.add("bull_report")
             if bear:
                 events.append(
                     {
@@ -551,7 +541,7 @@ def _translate_chunk(
                         "content": bear,
                     }
                 )
-                _emitted_sections.add("bear_report")
+                emitted_sections.add("bear_report")
             events.append(
                 {
                     "type": "report_section",
@@ -560,7 +550,7 @@ def _translate_chunk(
                     "content": judge,
                 }
             )
-            _emitted_sections.add("investment_plan")
+            emitted_sections.add("investment_plan")
             for agent in ("Bull Researcher", "Bear Researcher", "Research Manager"):
                 events.append({"type": "agent_status", "agent": agent, "status": "completed"})
             events.append({"type": "agent_status", "agent": "Trader", "status": "in_progress"})
@@ -568,7 +558,7 @@ def _translate_chunk(
     # ── Trader ────────────────────────────────────────────────────────────
     if (
         chunk.get("trader_investment_plan")
-        and "trader_investment_plan" not in _emitted_sections
+        and "trader_investment_plan" not in emitted_sections
     ):
         events.append(
             {
@@ -578,7 +568,7 @@ def _translate_chunk(
                 "content": chunk["trader_investment_plan"],
             }
         )
-        _emitted_sections.add("trader_investment_plan")
+        emitted_sections.add("trader_investment_plan")
         events.append({"type": "agent_status", "agent": "Trader", "status": "completed"})
         events.append(
             {"type": "agent_status", "agent": "Aggressive Analyst", "status": "in_progress"}
@@ -591,19 +581,19 @@ def _translate_chunk(
         con = (risk.get("conservative_history") or "").strip()
         neu = (risk.get("neutral_history") or "").strip()
         judge = (risk.get("judge_decision") or "").strip()
-        if agg and "final_trade_decision" not in _emitted_sections:
+        if agg and "final_trade_decision" not in emitted_sections:
             events.append(
                 {"type": "agent_status", "agent": "Aggressive Analyst", "status": "in_progress"}
             )
-        if con and "final_trade_decision" not in _emitted_sections:
+        if con and "final_trade_decision" not in emitted_sections:
             events.append(
                 {"type": "agent_status", "agent": "Conservative Analyst", "status": "in_progress"}
             )
-        if neu and "final_trade_decision" not in _emitted_sections:
+        if neu and "final_trade_decision" not in emitted_sections:
             events.append(
                 {"type": "agent_status", "agent": "Neutral Analyst", "status": "in_progress"}
             )
-        if judge and "final_trade_decision" not in _emitted_sections:
+        if judge and "final_trade_decision" not in emitted_sections:
             # Emit all risk team sections together once PM has decided,
             # so each section contains the complete accumulated history.
             if agg:
@@ -615,7 +605,7 @@ def _translate_chunk(
                         "content": agg,
                     }
                 )
-                _emitted_sections.add("aggressive_report")
+                emitted_sections.add("aggressive_report")
             if con:
                 events.append(
                     {
@@ -625,7 +615,7 @@ def _translate_chunk(
                         "content": con,
                     }
                 )
-                _emitted_sections.add("conservative_report")
+                emitted_sections.add("conservative_report")
             if neu:
                 events.append(
                     {
@@ -635,7 +625,7 @@ def _translate_chunk(
                         "content": neu,
                     }
                 )
-                _emitted_sections.add("neutral_report")
+                emitted_sections.add("neutral_report")
             events.append(
                 {
                     "type": "report_section",
@@ -644,7 +634,7 @@ def _translate_chunk(
                     "content": judge,
                 }
             )
-            _emitted_sections.add("final_trade_decision")
+            emitted_sections.add("final_trade_decision")
             for agent in (
                 "Aggressive Analyst",
                 "Conservative Analyst",
@@ -654,7 +644,7 @@ def _translate_chunk(
                 events.append({"type": "agent_status", "agent": agent, "status": "completed"})
 
     # ── Report Critic ─────────────────────────────────────────────────────
-    if chunk.get("analyst_review") and "analyst_review" not in _emitted_sections:
+    if chunk.get("analyst_review") and "analyst_review" not in emitted_sections:
         review_full = chunk["analyst_review"]
         # Strip the machine-readable YAML block — evaluator gets the full text separately
         review_display = re.sub(r"```yaml\s*\n.*?```", "", review_full, flags=re.DOTALL).strip()
@@ -667,7 +657,7 @@ def _translate_chunk(
                 "content": review_display,
             }
         )
-        _emitted_sections.add("analyst_review")
+        emitted_sections.add("analyst_review")
         events.append({"type": "agent_status", "agent": "Report Critic", "status": "completed"})
 
     # ── Stats ─────────────────────────────────────────────────────────────
@@ -761,7 +751,7 @@ if _DIST.exists():
         dist = _DIST.resolve()
         try:
             file = (dist / full_path).resolve()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             file = dist
         if file.is_relative_to(dist) and file.is_file():
             return FileResponse(str(file))

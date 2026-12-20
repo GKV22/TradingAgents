@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.privacy import validate_endpoint
 
+# On Windows, overlapping replacements or a reader holding the target
+# open can prevent an atomic rename. Keep disk access serialized in-process.
+_settings_lock = threading.Lock()
 _SETTINGS_PATH = Path.home() / ".tradingagents" / "web_config.json"
 
 PROVIDER_URLS: dict[str, str | None] = {
@@ -71,7 +78,7 @@ def load_settings(path: Path = _SETTINGS_PATH) -> dict[str, Any]:
     """Load web settings from disk, deep-merged over defaults so all keys are always present."""
     if not path.exists():
         return deepcopy(DEFAULT_WEB_SETTINGS)
-    with path.open(encoding="utf-8") as f:
+    with _settings_lock, path.open(encoding="utf-8") as f:
         saved = json.load(f)
     merged = deepcopy(DEFAULT_WEB_SETTINGS)
     if not isinstance(saved, dict):
@@ -83,6 +90,7 @@ def load_settings(path: Path = _SETTINGS_PATH) -> dict[str, Any]:
             merged[key] = {**merged[key], **value}
         else:
             merged[key] = value
+    validate_settings(merged)
     return merged
 
 
@@ -92,59 +100,78 @@ def save_settings(settings: dict[str, Any], path: Path = _SETTINGS_PATH) -> None
     Written to a temporary file and then swapped in, so a crash mid-write
     cannot leave a half-written file that every later load fails on.
     """
+    snapshot = deepcopy(settings)
+    validate_settings(snapshot)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(settings, f, indent=2)
-    os.replace(tmp, path)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", delete=False
+        ) as tmp:
+            temporary = Path(tmp.name)
+            json.dump(snapshot, tmp, indent=2)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        with _settings_lock:
+            os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+_Name = Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=r"\S")]
+_Effort = Literal["low", "medium", "high"]
+
+
+class _Role(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+    provider: _Name
+    model: _Name
+    base_url: str | None = None
+    reasoning_effort: _Effort | None = None
+
+
+class _Settings(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+    local_only: bool
+    llm_provider: _Name
+    backend_url: str | None
+    quick_think_llm: _Name
+    deep_think_llm: _Name
+    anthropic_effort: Literal["low", "medium", "high", "max", "xhigh"] | None
+    google_thinking_level: Literal["minimal", "low", "medium", "high"] | None
+    openai_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh"] | None
+    research_depth: int = Field(ge=1, le=3)
+    analysts: list[Literal["market", "news", "social", "fundamentals"]] = Field(min_length=1, max_length=4)
+    output_language: _Name
+    data_vendors: dict[str, _Name]
+    agent_llms: dict[str, _Role]
 
 
 def validate_settings(settings: dict[str, Any]) -> None:
-    """Validate nested settings from the browser and persisted configurations."""
-    cfg = {**DEFAULT_WEB_SETTINGS, **settings}
-    selected = cfg["analysts"]
-    if (not isinstance(selected, list) or not selected
-            or any(a not in ("market", "news", "social", "fundamentals") for a in selected)
-            or len(set(selected)) != len(selected)):
-        raise ValueError("Select one or more distinct analysts.")
-    if type(cfg["research_depth"]) is not int or cfg["research_depth"] not in (1, 2, 3):
-        raise ValueError("Research depth must be 1, 2 or 3.")
-    if type(cfg["local_only"]) is not bool:
-        raise ValueError("Invalid local processing setting.")
-    roles = cfg["agent_llms"]
-    if not isinstance(roles, dict) or set(roles) != set(DEFAULT_WEB_SETTINGS["agent_llms"]):
+    """Check structure before applying provider and local-only restrictions."""
+    cfg = _Settings.model_validate({**DEFAULT_WEB_SETTINGS, **settings})
+    if len(set(cfg.analysts)) != len(cfg.analysts):
+        raise ValueError("Select distinct analysts.")
+    if set(cfg.agent_llms) != set(DEFAULT_WEB_SETTINGS["agent_llms"]):
         raise ValueError("A model is required for every agent.")
-    local = cfg["local_only"] or bool(DEFAULT_CONFIG.get("local_only"))
-    for role in roles.values():
-        if not isinstance(role, dict) or set(role) - set(DEFAULT_ROLE_LLM):
-            raise ValueError("Invalid agent configuration.")
-        provider = role.get("provider")
-        model = role.get("model")
-        if not isinstance(provider, str) or provider not in PROVIDER_URLS:
-            raise ValueError("Unknown model provider.")
-        if not isinstance(model, str) or not model.strip() or len(model) > 256:
-            raise ValueError("A model name is required for each role.")
-        if role.get("reasoning_effort") not in (None, "low", "medium", "high"):
-            raise ValueError("Unsupported reasoning effort.")
-        if role.get("base_url") is not None and not isinstance(role["base_url"], str):
-            raise ValueError("Invalid model endpoint.")
-        validate_endpoint(provider, role.get("base_url"), local_only=local)
-    if not isinstance(cfg["llm_provider"], str) or cfg["llm_provider"] not in PROVIDER_URLS:
-        raise ValueError("Unknown model provider.")
-    if cfg["backend_url"] is not None and not isinstance(cfg["backend_url"], str):
-        raise ValueError("Invalid global endpoint.")
-    validate_endpoint(cfg["llm_provider"], cfg["backend_url"])
-    vendors = cfg["data_vendors"]
-    if (not isinstance(vendors, dict) or set(vendors) - set(DEFAULT_WEB_SETTINGS["data_vendors"])
-            or any(not isinstance(v, str) or not v.strip() for v in vendors.values())):
+    if set(cfg.data_vendors) - set(DEFAULT_WEB_SETTINGS["data_vendors"]):
         raise ValueError("Invalid data vendors.")
-    for key in ("output_language", "deep_think_llm", "quick_think_llm"):
-        if not isinstance(cfg[key], str) or not cfg[key].strip() or len(cfg[key]) > 256:
-            raise ValueError("Invalid model or language.")
+    local = cfg.local_only or bool(DEFAULT_CONFIG.get("local_only"))
+    for role in cfg.agent_llms.values():
+        if role.provider not in PROVIDER_URLS:
+            raise ValueError("Unknown model provider.")
+        validate_endpoint(role.provider, role.base_url, local_only=local)
+    if cfg.llm_provider not in PROVIDER_URLS:
+        raise ValueError("Unknown model provider.")
+    validate_endpoint(cfg.llm_provider, cfg.backend_url)
 
 
 def build_run_config(web_config: dict[str, Any]) -> dict[str, Any]:
     """Merge web settings over DEFAULT_CONFIG, translating UI-only keys."""
+    web_config = deepcopy(web_config)
     validate_settings(web_config)
     config = deepcopy(DEFAULT_CONFIG)
     for key, value in web_config.items():
