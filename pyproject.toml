@@ -37,6 +37,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+claude-pilot = ["anthropic==2.23.0", "langchain-anthropic==1.9.1", "httpx2==2.18.1", "beautifulsoup4>=4.12"]
 postgres = ["psycopg[binary]>=3.1"]
 dev = [
     "pytest-asyncio>=0.24",
